@@ -62,7 +62,7 @@ impl<T> ApiResponse<T> {
 pub async fn verify_client_ownership(
     auth_user: &AuthUser,
     client_id: i64,
-    db: &DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
 ) -> Result<crate::entity::client::Model, (axum::http::StatusCode, String)> {
     let client = Client::find_by_id(client_id)
         .one(db)

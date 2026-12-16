@@ -2,6 +2,7 @@ import api from './api';
 import type {
   ApiResponse,
   UserWithNodeCount,
+  UserQuotaInfo,
   Client,
   ClientTrafficInfo,
   Proxy,
@@ -100,8 +101,8 @@ export const userService = {
     return response.data;
   },
 
-  async getQuotaInfo(userId: number): Promise<ApiResponse<any>> {
-    const response = await api.get<ApiResponse<any>>(`/users/${userId}/quota-info`);
+  async getQuotaInfo(userId: number): Promise<ApiResponse<UserQuotaInfo>> {
+    const response = await api.get<ApiResponse<UserQuotaInfo>>(`/users/${userId}/quota-info`);
     return response.data;
   },
 };
@@ -177,6 +178,8 @@ export const clientService = {
 };
 
 // ============ 代理服务 ============
+type DomainEndpoint = { remotePort: number } & ({ localPort: number } | { upstreamUrl: string });
+
 export const proxyService = {
   async getProxies(): Promise<ApiResponse<Proxy[]>> {
     const response = await api.get<ApiResponse<Proxy[]>>('/proxies');
@@ -200,6 +203,19 @@ export const proxyService = {
     nodeId?: number;
   }): Promise<ApiResponse<Proxy>> {
     const response = await api.post<ApiResponse<Proxy>>('/proxies', data);
+    return response.data;
+  },
+
+  async createHttpHttpsProxies(data: {
+    name: string;
+    domain: string;
+    nodeId: number;
+    client_id?: string;
+    localIP?: string;
+    http: DomainEndpoint;
+    https: DomainEndpoint;
+  }): Promise<ApiResponse<Proxy[]>> {
+    const response = await api.post<ApiResponse<Proxy[]>>('/proxies/http-https', data);
     return response.data;
   },
 

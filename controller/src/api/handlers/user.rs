@@ -768,6 +768,7 @@ pub async fn adjust_user_quota(
 /// GET /api/users/:id/quota-info - Get user quota information
 #[derive(Serialize)]
 pub struct UserQuotaInfo {
+    pub max_port_count: Option<i32>,
     pub user_id: i64,
     pub username: String,
     pub total_quota_gb: Option<f64>,
@@ -823,7 +824,7 @@ pub async fn get_user_quota_info(
     }
 
     // 获取最终配额（套餐配额 + 用户直接配额）
-    let (final_traffic_quota_gb, _, _, _) = match crate::subscription_quota::get_user_final_quota(
+    let (final_traffic_quota_gb, max_port_count, _, _) = match crate::subscription_quota::get_user_final_quota(
         user_id,
         user.traffic_quota_gb,
         user.max_port_count,
@@ -849,6 +850,7 @@ pub async fn get_user_quota_info(
     };
 
     let info = UserQuotaInfo {
+        max_port_count,
         user_id: user.id,
         username: user.username,
         total_quota_gb,

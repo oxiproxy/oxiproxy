@@ -3,12 +3,20 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Json},
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, Condition, EntityTrait, NotSet, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, NotSet, QueryFilter, Set,
+    TransactionTrait,
+};
 use serde::Deserialize;
 use tracing::info;
 use uuid::Uuid;
 
-use crate::{entity::Proxy, migration::get_connection, middleware::AuthUser, AppState};
+use crate::{
+    entity::{proxy, Proxy},
+    middleware::AuthUser,
+    migration::get_connection,
+    AppState,
+};
 
 use super::ApiResponse;
 
@@ -180,7 +188,7 @@ pub async fn list_proxies_by_client(
 }
 
 async fn check_route(
-    db: &sea_orm::DatabaseConnection, node_id: Option<i64>, port: u16,
+    db: &impl ConnectionTrait, node_id: Option<i64>, port: u16,
     kind: &str, domain: &str, exclude: i64,
 ) -> Result<(), (StatusCode, String)> {
     let mut query = Proxy::find()
@@ -200,181 +208,174 @@ async fn check_route(
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DomainEndpoint {
+    remote_port: u16,
+    #[serde(default)]
+    local_port: u16,
+    #[serde(default)]
+    upstream_url: String,
+}
+
+#[derive(Deserialize)]
+pub struct CreateHttpHttpsRequest {
+    name: String,
+    domain: String,
+    #[serde(rename = "nodeId")]
+    node_id: i64,
+    client_id: Option<String>,
+    #[serde(default, rename = "localIP")]
+    local_ip: String,
+    http: DomainEndpoint,
+    https: DomainEndpoint,
+}
+
+type CreateError = (StatusCode, Json<ApiResponse<()>>);
+
+fn create_error(status: StatusCode, message: impl Into<String>) -> CreateError {
+    (status, ApiResponse::error(message.into()))
+}
+
+fn database_error(error: impl std::fmt::Display) -> CreateError {
+    create_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+}
+
 pub async fn create_proxy(
     Extension(auth_user_opt): Extension<Option<AuthUser>>,
     Extension(app_state): Extension<AppState>,
     Json(req): Json<CreateProxyRequest>,
-) -> impl IntoResponse {
-    let auth_user = match auth_user_opt {
-        Some(user) => user,
-        None => return (StatusCode::UNAUTHORIZED, ApiResponse::<crate::entity::proxy::Model>::error("未认证".to_string())),
+) -> Result<Json<ApiResponse<proxy::Model>>, CreateError> {
+    let user = auth_user_opt.ok_or_else(|| create_error(StatusCode::UNAUTHORIZED, "未认证"))?;
+    let proxy = insert_proxy(get_connection().await, &user, req).await?;
+    start_created_proxies(&app_state, std::slice::from_ref(&proxy)).await?;
+    Ok(ApiResponse::success(proxy))
+}
+
+pub async fn create_http_https_proxies(
+    Extension(auth_user_opt): Extension<Option<AuthUser>>,
+    Extension(app_state): Extension<AppState>,
+    Json(req): Json<CreateHttpHttpsRequest>,
+) -> Result<Json<ApiResponse<[proxy::Model; 2]>>, CreateError> {
+    let user = auth_user_opt.ok_or_else(|| create_error(StatusCode::UNAUTHORIZED, "未认证"))?;
+    if req.http.remote_port == req.https.remote_port {
+        return Err(create_error(
+            StatusCode::BAD_REQUEST,
+            "HTTP 和 HTTPS 需要不同的节点端口",
+        ));
+    }
+    if req.name.trim().is_empty() {
+        return Err(create_error(StatusCode::BAD_REQUEST, "请填写代理名称"));
+    }
+    if req.client_id.is_some() && req.local_ip.trim().is_empty() {
+        return Err(create_error(StatusCode::BAD_REQUEST, "请填写客户端本地 IP"));
+    }
+    let route = |kind: &str, endpoint: DomainEndpoint| CreateProxyRequest {
+        name: format!("{}-{kind}", req.name.trim()),
+        proxy_type: kind.into(),
+        domain: req.domain.clone(),
+        node_id: Some(req.node_id),
+        client_id: req.client_id.clone(),
+        local_ip: req.local_ip.trim().to_owned(),
+        local_port: endpoint.local_port,
+        remote_port: endpoint.remote_port,
+        upstream_url: endpoint.upstream_url,
     };
 
-    let db = get_connection().await;
+    // 第二条规则的配额检查必须计入第一条。节点启动时会回查配置，需先提交事务。
+    let txn = get_connection()
+        .await
+        .begin()
+        .await
+        .map_err(database_error)?;
+    let http = insert_proxy(&txn, &user, route("http", req.http)).await?;
+    let https = insert_proxy(&txn, &user, route("https", req.https)).await?;
+    txn.commit().await.map_err(database_error)?;
 
+    let proxies = [http, https];
+    start_created_proxies(&app_state, &proxies).await?;
+    Ok(ApiResponse::success(proxies))
+}
+
+async fn insert_proxy(
+    db: &impl ConnectionTrait,
+    user: &AuthUser,
+    req: CreateProxyRequest,
+) -> Result<proxy::Model, CreateError> {
     let direct = !req.upstream_url.is_empty();
     let upstream_url = if direct {
         if req.client_id.as_deref().is_some_and(|id| !id.is_empty()) || req.node_id.is_none() {
-            return (
+            return Err(create_error(
                 StatusCode::BAD_REQUEST,
-                ApiResponse::<crate::entity::proxy::Model>::error(
-                    "公网直连需选择节点，且不能绑定 Client".into(),
-                ),
-            );
+                "公网直连需选择节点，且不能绑定 Client",
+            ));
         }
-        match common::upstream::parse_upstream(&req.proxy_type, &req.upstream_url) {
-            Ok(url) => url.to_string(),
-            Err(error) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    ApiResponse::<crate::entity::proxy::Model>::error(error.to_string()),
-                )
-            }
-        }
+        common::upstream::parse_upstream(&req.proxy_type, &req.upstream_url)
+            .map_err(|e| create_error(StatusCode::BAD_REQUEST, e.to_string()))?
+            .to_string()
     } else {
+        let client_id = req
+            .client_id
+            .as_deref()
+            .unwrap_or_default()
+            .parse::<i64>()
+            .map_err(|_| {
+                create_error(
+                    StatusCode::BAD_REQUEST,
+                    "请选择有效的 Client 或填写公网直连目标",
+                )
+            })?;
+        super::verify_client_ownership(user, client_id, db)
+            .await
+            .map_err(|(status, msg)| create_error(status, msg))?;
         String::new()
     };
-    let client = if direct {
-        None
-    } else {
-        let client_id = match req.client_id.as_deref().unwrap_or_default().parse::<i64>() {
-            Ok(id) => id,
-            Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    ApiResponse::<crate::entity::proxy::Model>::error(
-                        "请选择有效的 Client 或填写公网直连目标".into(),
-                    ),
-                )
-            }
-        };
-        match crate::entity::Client::find_by_id(client_id).one(db).await {
-            Ok(Some(client)) => Some(client),
-            Ok(None) => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    ApiResponse::<crate::entity::proxy::Model>::error("客户端不存在".into()),
-                )
-            }
-            Err(error) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    ApiResponse::<crate::entity::proxy::Model>::error(error.to_string()),
-                )
-            }
-        }
-    };
-    if !auth_user.is_admin {
-        if client
-            .as_ref()
-            .is_some_and(|client| client.user_id != Some(auth_user.id))
-        {
-            return (
-                StatusCode::FORBIDDEN,
-                ApiResponse::<crate::entity::proxy::Model>::error("无权访问此客户端".into()),
-            );
-        }
-        match crate::port_limiter::validate_user_port_limit(auth_user.id, req.remote_port, db).await
-        {
-            Ok((true, _)) => {}
-            Ok((false, reason)) => {
-                return (
-                    StatusCode::FORBIDDEN,
-                    ApiResponse::<crate::entity::proxy::Model>::error(reason),
-                )
-            }
-            Err(error) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    ApiResponse::<crate::entity::proxy::Model>::error(error.to_string()),
-                )
-            }
+
+    if !user.is_admin {
+        let (allowed, reason) =
+            crate::port_limiter::validate_user_port_limit(user.id, req.remote_port, db)
+                .await
+                .map_err(database_error)?;
+        if !allowed {
+            return Err(create_error(StatusCode::FORBIDDEN, reason));
         }
     }
 
-    // 验证节点权限
     if let Some(node_id) = req.node_id {
-        // 获取节点信息
-        let node = match crate::entity::Node::find_by_id(node_id).one(db).await {
-            Ok(Some(n)) => n,
-            Ok(None) => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    ApiResponse::<crate::entity::proxy::Model>::error("节点不存在".to_string()),
-                )
-            }
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    ApiResponse::<crate::entity::proxy::Model>::error(format!("查询节点失败: {}", e)),
-                )
-            }
-        };
-
-        // 如果是独享节点，需要检查用户是否有权限
-        if node.node_type == "dedicated" && !auth_user.is_admin {
-            // 检查节点是否分配给了该用户
-            let user_node = crate::entity::UserNode::find()
-                .filter(crate::entity::user_node::Column::UserId.eq(auth_user.id))
+        let node = crate::entity::Node::find_by_id(node_id)
+            .one(db)
+            .await
+            .map_err(database_error)?
+            .ok_or_else(|| create_error(StatusCode::NOT_FOUND, "节点不存在"))?;
+        if node.node_type == "dedicated" && !user.is_admin {
+            let assignment = crate::entity::UserNode::find()
+                .filter(crate::entity::user_node::Column::UserId.eq(user.id))
                 .filter(crate::entity::user_node::Column::NodeId.eq(node_id))
                 .one(db)
-                .await;
-
-            match user_node {
-                Ok(Some(_)) => {
-                    // 用户有权限使用此独享节点
-                }
-                Ok(None) => {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        ApiResponse::<crate::entity::proxy::Model>::error("此独享节点未分配给您，无法使用".to_string()),
-                    );
-                }
-                Err(e) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        ApiResponse::<crate::entity::proxy::Model>::error(format!("检查节点权限失败: {}", e)),
-                    );
-                }
+                .await
+                .map_err(database_error)?;
+            if assignment.is_none() {
+                return Err(create_error(
+                    StatusCode::FORBIDDEN,
+                    "此独享节点未分配给您，无法使用",
+                ));
             }
         }
-        // 共享节点对所有用户可用，无需额外检查
-    }
-
-    // 验证节点限制（代理数量、端口范围、流量）
-    if let Some(node_id) = req.node_id {
-        match crate::node_limiter::validate_node_proxy_limit(node_id, req.remote_port, db).await {
-            Ok((allowed, reason)) => {
-                if !allowed {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        ApiResponse::<crate::entity::proxy::Model>::error(reason),
-                    );
-                }
-            }
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    ApiResponse::<crate::entity::proxy::Model>::error(format!(
-                        "验证节点限制失败: {}",
-                        e
-                    )),
-                );
-            }
+        let (allowed, reason) =
+            crate::node_limiter::validate_node_proxy_limit(node_id, req.remote_port, db)
+                .await
+                .map_err(database_error)?;
+        if !allowed {
+            return Err(create_error(StatusCode::FORBIDDEN, reason));
         }
     }
 
-    let domain = match common::domain::validate_route(&req.proxy_type, &req.domain) {
-        Ok(domain) => domain,
-        Err(msg) => return (StatusCode::BAD_REQUEST, ApiResponse::<crate::entity::proxy::Model>::error(msg.to_string())),
-    };
+    let domain = common::domain::validate_route(&req.proxy_type, &req.domain)
+        .map_err(|msg| create_error(StatusCode::BAD_REQUEST, msg))?;
     if req.remote_port == 0 || (!direct && req.local_port == 0) {
-        return (
-            StatusCode::BAD_REQUEST,
-            ApiResponse::<crate::entity::proxy::Model>::error("端口不能为 0".into()),
-        );
+        return Err(create_error(StatusCode::BAD_REQUEST, "端口不能为 0"));
     }
-    if let Err((status, msg)) = check_route(
+    check_route(
         db,
         req.node_id,
         req.remote_port,
@@ -383,19 +384,13 @@ pub async fn create_proxy(
         0,
     )
     .await
-    {
-        return (
-            status,
-            ApiResponse::<crate::entity::proxy::Model>::error(msg),
-        );
-    }
+    .map_err(|(status, msg)| create_error(status, msg))?;
 
     let now = chrono::Utc::now().naive_utc();
-
-    let new_proxy = crate::entity::proxy::ActiveModel {
+    proxy::ActiveModel {
         id: NotSet,
-        client_id: Set(if direct { None } else { req.client_id.clone() }),
-        user_id: Set(if direct { Some(auth_user.id) } else { None }),
+        client_id: Set(if direct { None } else { req.client_id }),
+        user_id: Set(direct.then_some(user.id)),
         upstream_url: Set(upstream_url),
         name: Set(req.name),
         proxy_type: Set(req.proxy_type),
@@ -410,51 +405,49 @@ pub async fn create_proxy(
         total_bytes_received: Set(0),
         created_at: Set(now),
         updated_at: Set(now),
-    };
-    let db = get_connection().await;
-    match new_proxy.insert(db).await {
-        Ok(proxy) => {
-            info!("代理已创建: {} (ID: {})", proxy.name, proxy.id);
-
-            // 通过 ProxyControl trait 动态启动代理监听器（同步等待，检测端口占用）
-            if let Err(e) = app_state
-                .proxy_control
-                .start_proxy(proxy.client_id.as_deref().unwrap_or_default(), proxy.id)
-                .await
-            {
-                // 启动失败（可能端口被占用），回滚删除数据库记录
-                tracing::warn!("启动代理监听器失败，回滚创建: {}", e);
-                let _ = Proxy::delete_by_id(proxy.id).exec(db).await;
-                return (
-                    StatusCode::CONFLICT,
-                    ApiResponse::<crate::entity::proxy::Model>::error(format!(
-                        "启动代理监听器失败: {}",
-                        e
-                    )),
-                );
-            }
-
-            info!("代理监听器已动态启动: {}", proxy.name);
-
-            // 通知 Agent Client 代理配置已变更
-            let csm = app_state.client_stream_manager.clone();
-            let client_id_notify = req.client_id.clone();
-            tokio::spawn(async move {
-                if let Some(client_id) = client_id_notify {
-                    csm.notify_proxy_change(&client_id).await;
-                }
-            });
-
-            (StatusCode::OK, ApiResponse::success(proxy))
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiResponse::<crate::entity::proxy::Model>::error(format!(
-                "Failed to create proxy: {}",
-                e
-            )),
-        ),
     }
+    .insert(db)
+    .await
+    .map_err(database_error)
+}
+
+async fn start_created_proxies(
+    state: &AppState,
+    proxies: &[proxy::Model],
+) -> Result<(), CreateError> {
+    let client_id = proxies[0].client_id.as_deref().unwrap_or_default();
+    for (index, proxy) in proxies.iter().enumerate() {
+        if let Err(error) = state.proxy_control.start_proxy(client_id, proxy.id).await {
+            // 先停监听再删记录，stop_proxy 需要通过代理 ID 查询节点。
+            for attempted in &proxies[..=index] {
+                if let Err(e) = state
+                    .proxy_control
+                    .stop_proxy(client_id, attempted.id)
+                    .await
+                {
+                    tracing::warn!(proxy_id = attempted.id, %e, "回滚时停止代理监听器失败");
+                }
+            }
+            Proxy::delete_many()
+                .filter(proxy::Column::Id.is_in(proxies.iter().map(|p| p.id)))
+                .exec(get_connection().await)
+                .await
+                .map_err(database_error)?;
+            return Err(create_error(
+                StatusCode::CONFLICT,
+                format!("端口 {} 启动代理监听器失败: {error}", proxy.remote_port),
+            ));
+        }
+        info!("代理监听器已动态启动: {} (ID: {})", proxy.name, proxy.id);
+    }
+
+    if let Some(client_id) = proxies[0].client_id.clone() {
+        let csm = state.client_stream_manager.clone();
+        tokio::spawn(async move {
+            csm.notify_proxy_change(&client_id).await;
+        });
+    }
+    Ok(())
 }
 
 pub async fn update_proxy(

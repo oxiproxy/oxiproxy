@@ -72,7 +72,7 @@ pub fn is_port_in_ranges(port: u16, ranges: &[PortRange]) -> bool {
 pub async fn validate_user_port_limit(
     user_id: i64,
     remote_port: u16,
-    db: &DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
 ) -> Result<(bool, String)> {
     let user = match User::find_by_id(user_id).one(db).await? {
         Some(u) => u,
@@ -126,7 +126,7 @@ pub async fn validate_user_port_limit(
 }
 
 /// 获取用户当前使用的端口数量
-pub async fn get_user_port_count(user_id: i64, db: &DatabaseConnection) -> Result<u64> {
+pub async fn get_user_port_count(user_id: i64, db: &impl sea_orm::ConnectionTrait) -> Result<u64> {
     let user_clients = crate::entity::Client::find()
         .filter(crate::entity::client::Column::UserId.eq(user_id))
         .all(db)

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
 use crate::entity::{proxy, Node, Proxy};
 use crate::port_limiter::{is_port_in_ranges, parse_port_ranges};
@@ -9,7 +9,7 @@ use crate::port_limiter::{is_port_in_ranges, parse_port_ranges};
 pub async fn validate_node_proxy_limit(
     node_id: i64,
     remote_port: u16,
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
 ) -> Result<(bool, String)> {
     validate_node_proxy_limit_excluding(node_id, remote_port, db, 0).await
 }
@@ -17,7 +17,7 @@ pub async fn validate_node_proxy_limit(
 pub async fn validate_node_proxy_limit_excluding(
     node_id: i64,
     remote_port: u16,
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     exclude: i64,
 ) -> Result<(bool, String)> {
     let node = match Node::find_by_id(node_id).one(db).await? {

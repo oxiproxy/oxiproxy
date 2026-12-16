@@ -33,6 +33,7 @@ export interface UserWithNodeCount extends User {
 
 // 用户配额信息
 export interface UserQuotaInfo {
+  max_port_count: number | null;
   user_id: number;
   username: string;
   total_quota_gb: number | null;

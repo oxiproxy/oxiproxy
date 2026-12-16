@@ -66,7 +66,7 @@ pub async fn get_user_final_quota(
     user_max_port_count: Option<i32>,
     user_max_node_count: Option<i32>,
     user_max_client_count: Option<i32>,
-    _db: &DatabaseConnection,
+    _db: &impl sea_orm::ConnectionTrait,
 ) -> Result<(Option<f64>, Option<i32>, Option<i32>, Option<i32>)> {
     Ok((user_traffic_quota_gb, user_max_port_count, user_max_node_count, user_max_client_count))
 }

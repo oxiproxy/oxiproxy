@@ -129,6 +129,7 @@ pub fn start_web_server(app_state: AppState) -> tokio::task::JoinHandle<()> {
             .route("/clients/{id}/update", post(handlers::trigger_client_update))
             .route("/clients/{id}/restart", post(handlers::trigger_client_restart))
             .route("/proxies", get(handlers::list_proxies).post(handlers::create_proxy))
+            .route("/proxies/http-https", post(handlers::create_http_https_proxies))
             .route("/proxies/batch", post(handlers::batch_create_proxies))
             .route("/proxies/group/{group_id}", put(handlers::update_proxy_group).delete(handlers::delete_proxy_group))
             .route("/proxies/group/{group_id}/toggle", post(handlers::toggle_proxy_group))

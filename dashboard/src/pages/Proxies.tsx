@@ -1,6 +1,6 @@
 import { useEffect, useState, Fragment } from 'react';
 import { proxyService, clientService, nodeService, userService } from '../lib/services';
-import type { Proxy, Client, Node, ProxyGroup, ProxyDisplayRow, User } from '../lib/types';
+import type { ApiResponse, Proxy, Client, Node, ProxyGroup, ProxyDisplayRow, User } from '../lib/types';
 import { formatBytes } from '../lib/utils';
 import { useToast } from '../contexts/ToastContext';
 import { getStoredJson } from '../lib/api';
@@ -16,12 +16,21 @@ import {
   TableCell,
 } from '../components/ui/table';
 
+const domainProtocols = ['http', 'https'] as const;
+const defaultEndpoints = {
+  http: { remotePort: '80', localPort: '80', upstreamUrl: '' },
+  https: { remotePort: '443', localPort: '443', upstreamUrl: '' },
+};
+
+function isSinglePort(value: string) {
+  return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;
+}
+
 export default function Proxies() {
   const { showToast } = useToast();
   const [proxies, setProxies] = useState<Proxy[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
-  const [availableNodes, setAvailableNodes] = useState<Node[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingProxy, setEditingProxy] = useState<Proxy | null>(null);
@@ -44,11 +53,13 @@ export default function Proxies() {
     remotePort: '',
     enabled: true,
   });
-  const [userPortInfo, setUserPortInfo] = useState<{
-    maxPortCount: number | null;
-    currentPortCount: number;
-    allowedPortRange: string | null;
-  } | null>(null);
+  const [maxPortCount, setMaxPortCount] = useState<number | null>(null);
+  const [endpoints, setEndpoints] = useState(defaultEndpoints);
+  const [creating, setCreating] = useState(false);
+  const dualProtocol = formData.type === 'http-https';
+  const isDirect = formData.targetMode === 'direct';
+  const isDomain = dualProtocol || formData.type === 'http' || formData.type === 'https';
+  const availablePorts = maxPortCount === null ? null : Math.max(0, maxPortCount - proxies.length);
   const [parsedPorts, setParsedPorts] = useState<number[]>([]);
   const [portParseError, setPortParseError] = useState<string>('');
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
@@ -77,43 +88,18 @@ export default function Proxies() {
   const loadData = async () => {
     try {
       setLoading(true);
-      const [proxiesRes, clientsRes, nodesRes] = await Promise.all([
+      const authUser = getStoredJson<Partial<User>>('user', {});
+      const [proxiesRes, clientsRes, nodesRes, quotaRes] = await Promise.all([
         proxyService.getProxies(),
         clientService.getClients(),
         nodeService.getNodes(),
+        !authUser.is_admin && authUser.id ? userService.getQuotaInfo(authUser.id).catch(() => null) : null,
       ]);
       if (proxiesRes.success && proxiesRes.data) setProxies(proxiesRes.data);
       if (clientsRes.success && clientsRes.data) setClients(clientsRes.data);
-      if (nodesRes.success && nodesRes.data) {
-        setNodes(nodesRes.data);
-
-        // 获取当前用户信息
-        const authUser = getStoredJson<Partial<User>>('user', {});
-
-        if (authUser.is_admin) {
-          // 管理员可以看到所有节点
-          setAvailableNodes(nodesRes.data);
-        } else if (authUser.id) {
-          // 普通用户获取自己的节点列表
-          const userNodesRes = await userService.getUserNodes(authUser.id);
-          if (userNodesRes.success && userNodesRes.data) {
-            // 过滤出共享节点 + 用户的独享节点
-            const available = nodesRes.data.filter((node: Node) =>
-              node.nodeType === 'shared' || userNodesRes.data!.some((un: Node) => un.id === node.id)
-            );
-            setAvailableNodes(available);
-          } else {
-            // 如果获取失败，只显示共享节点
-            setAvailableNodes(nodesRes.data.filter((node: Node) => node.nodeType === 'shared'));
-          }
-        } else {
-          // 未登录，只显示共享节点
-          setAvailableNodes(nodesRes.data.filter((node: Node) => node.nodeType === 'shared'));
-        }
-      }
-
-      // 加载用户端口配额信息
-      await loadUserPortInfo();
+      // /nodes 已按用户筛选共享节点和分配给本人的独享节点。
+      if (nodesRes.success && nodesRes.data) setNodes(nodesRes.data);
+      setMaxPortCount(quotaRes?.data?.max_port_count ?? null);
     } catch (error) {
       console.error('加载数据失败:', error);
       showToast('加载失败', 'error');
@@ -123,6 +109,7 @@ export default function Proxies() {
   };
 
   const resetForm = () => {
+    setEndpoints(defaultEndpoints);
     setFormData({
       targetMode: 'client',
       upstreamUrl: '',
@@ -143,61 +130,129 @@ export default function Proxies() {
     setNextTempPortId(-1);
   };
 
-  const handleCreateProxy = async () => {
-    if (formData.targetMode === 'direct') {
-      const { ports, error } = parsePortString(formData.remotePort);
-      if (!formData.name.trim() || !formData.node_id || !formData.domain.trim() || !formData.upstreamUrl.trim() || error || ports.length !== 1) {
-        showToast('请填写名称、节点、域名、目标地址和一个有效的节点端口', 'error');
-        return;
-      }
-      try {
-        const response = await proxyService.createProxy({
-          name: formData.name, type: formData.type, domain: formData.domain.trim(),
-          upstreamUrl: formData.upstreamUrl.trim(), remotePort: ports[0], nodeId: Number(formData.node_id),
-        });
-        if (response.success) {
-          showToast('公网直连代理已创建', 'success');
-          resetForm();
-          setShowCreateModal(false);
-          loadData();
-        } else {
-          showToast(response.message || '创建失败', 'error');
-        }
-      } catch {
-        showToast('创建失败，请检查目标地址及节点状态', 'error');
-      }
-      return;
+  const handleProxyTypeChange = (type: string) => {
+    const { type: previous, remotePort, localPort, upstreamUrl } = formData;
+    // 新建时分别保留两种协议的配置，切换类型时只更新当前可见的字段。
+    if (!editingProxy && (previous === 'http' || previous === 'https')) {
+      setEndpoints({
+        ...endpoints,
+        [previous]: { ...endpoints[previous], remotePort, ...(isDirect ? { upstreamUrl } : { localPort }) },
+      });
     }
-    if (!formData.name || !formData.client_id || !formData.node_id || !formData.localPort || !formData.remotePort) {
+    if (type === 'http' || type === 'https') {
+      const port = defaultEndpoints[type].remotePort;
+      const settings = editingProxy
+        ? { remotePort: port, localPort: localPort || port }
+        : endpoints[type];
+      setFormData({ ...formData, type, ...settings });
+    } else {
+      setFormData({ ...formData, type });
+    }
+  };
+
+  const submitCreate = async (request: () => Promise<ApiResponse<unknown>>, message: string) => {
+    setCreating(true);
+    try {
+      const response = await request();
+      if (response.success) {
+        showToast(message, 'success');
+        resetForm();
+        setShowCreateModal(false);
+        loadData();
+      } else {
+        showToast(response.message || '创建失败', 'error');
+      }
+    } catch {
+      showToast('创建失败，请检查节点状态和代理配置', 'error');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleCreateProxy = async () => {
+    if (creating) return;
+    const name = formData.name.trim();
+    const domain = formData.domain.trim();
+    const nodeId = Number(formData.node_id);
+    if (!name || !nodeId || (isDomain && !domain) || (!isDirect && (!formData.client_id || !formData.localIP.trim()))) {
       showToast('请填写所有必填字段', 'error');
       return;
     }
 
-    // 解析远程端口
+    const client = { client_id: formData.client_id, localIP: formData.localIP.trim() };
+    if (dualProtocol) {
+      const { http, https } = endpoints;
+      for (const protocol of domainProtocols) {
+        const endpoint = endpoints[protocol];
+        if (!isSinglePort(endpoint.remotePort) || (!isDirect && !isSinglePort(endpoint.localPort))) {
+          showToast(`${protocol.toUpperCase()} 的端口必须是 1 到 65535 之间的整数`, 'error');
+          return;
+        }
+        if (isDirect && !endpoint.upstreamUrl.trim()) {
+          showToast(`请填写 ${protocol.toUpperCase()} 目标地址`, 'error');
+          return;
+        }
+      }
+      if (Number(http.remotePort) === Number(https.remotePort)) {
+        showToast('HTTP 和 HTTPS 需要不同的节点端口', 'error');
+        return;
+      }
+      if (isDirect && !/^https:\/\//i.test(https.upstreamUrl.trim())) {
+        showToast('HTTPS 透传目标必须使用 https://', 'error');
+        return;
+      }
+      if (availablePorts !== null && availablePorts < 2) {
+        showToast(`端口配额不足，需要 2 个端口，剩余 ${availablePorts} 个`, 'error');
+        return;
+      }
+
+      const endpoint = ({ remotePort, localPort, upstreamUrl }: typeof http) => ({
+        remotePort: Number(remotePort),
+        ...(isDirect ? { upstreamUrl: upstreamUrl.trim() } : { localPort: Number(localPort) }),
+      });
+      return submitCreate(() => proxyService.createHttpHttpsProxies({
+        name, domain, nodeId, ...(isDirect ? {} : client),
+        http: endpoint(http), https: endpoint(https),
+      }), '已创建 HTTP 和 HTTPS 两条代理');
+    }
+
     const { ports, error } = parsePortString(formData.remotePort);
-    if (error) {
-      showToast(error, 'error');
+    if (error || ports.length === 0) {
+      showToast(error || '请输入有效的节点端口', 'error');
+      return;
+    }
+    if (availablePorts !== null && ports.length > availablePorts) {
+      showToast(`端口配额不足，需要 ${ports.length} 个端口，剩余 ${availablePorts} 个`, 'error');
       return;
     }
 
-    if (ports.length === 0) {
-      showToast('请输入有效的端口', 'error');
-      return;
+    const base = { name, type: formData.type, nodeId };
+    if (isDirect) {
+      const upstreamUrl = formData.upstreamUrl.trim();
+      if (!upstreamUrl || ports.length !== 1) {
+        showToast('请填写目标地址和一个有效的节点端口', 'error');
+        return;
+      }
+      return submitCreate(() => proxyService.createProxy({
+        ...base, domain, upstreamUrl, remotePort: ports[0],
+      }), '公网直连代理已创建');
     }
 
-    // 解析本地端口
     const { ports: localPorts, error: localError } = parsePortString(formData.localPort);
-    if (localError) {
-      showToast(`本地端口: ${localError}`, 'error');
+    if (localError || localPorts.length === 0) {
+      showToast(localError || '请输入有效的本地端口', 'error');
       return;
     }
-
-    if (localPorts.length === 0) {
-      showToast('请输入有效的本地端口', 'error');
-      return;
+    if (isDomain) {
+      if (ports.length !== 1 || localPorts.length !== 1) {
+        showToast('域名代理需要一个节点端口和一个本地端口', 'error');
+        return;
+      }
+      return submitCreate(() => proxyService.createProxy({
+        ...base, ...client, domain, localPort: localPorts[0], remotePort: ports[0],
+      }), '成功创建 1 个代理');
     }
 
-    // 验证本地端口数量：要么是1个（所有代理共用），要么与远程端口数量一致（一一对应）
     if (localPorts.length !== 1 && localPorts.length !== ports.length) {
       showToast(
         `本地端口数量（${localPorts.length}）与节点端口数量（${ports.length}）不匹配，请填写单个端口或与节点端口数量一致的范围`,
@@ -205,52 +260,9 @@ export default function Proxies() {
       );
       return;
     }
-
-    // 验证端口配额（仅对非管理员）
-    const authUser = getStoredJson<Partial<User>>('user', {});
-    if (!authUser.is_admin && userPortInfo) {
-      if (userPortInfo.maxPortCount !== null) {
-        const availableCount = userPortInfo.maxPortCount - userPortInfo.currentPortCount;
-        if (ports.length > availableCount) {
-          showToast(
-            `端口配额不足：需要 ${ports.length} 个端口，可用 ${availableCount} 个（总配额 ${userPortInfo.maxPortCount}）`,
-            'error'
-          );
-          return;
-        }
-      }
-    }
-
-    try {
-      const isDomain = formData.type === 'http' || formData.type === 'https';
-      if (isDomain && (!formData.domain.trim() || ports.length !== 1 || localPorts.length !== 1)) {
-        showToast('域名代理需要填写域名、一个节点端口和一个本地端口', 'error');
-        return;
-      }
-      const response = isDomain
-        ? await proxyService.createProxy({
-            client_id: formData.client_id, name: formData.name, type: formData.type,
-            domain: formData.domain.trim(), localIP: formData.localIP,
-            localPort: localPorts[0], remotePort: ports[0], nodeId: parseInt(formData.node_id),
-          })
-        : await proxyService.batchCreateProxies({
-            client_id: formData.client_id, name: formData.name, type: formData.type,
-            localIP: formData.localIP, localPorts, remotePorts: ports,
-            nodeId: parseInt(formData.node_id),
-          });
-
-      if (response.success) {
-        showToast(`成功创建 ${ports.length} 个代理`, 'success');
-        resetForm();
-        setShowCreateModal(false);
-        loadData();
-      } else {
-        showToast(response.message || '创建失败', 'error');
-      }
-    } catch (error) {
-      console.error('创建代理失败:', error);
-      showToast('创建失败', 'error');
-    }
+    return submitCreate(() => proxyService.batchCreateProxies({
+      ...base, ...client, localPorts, remotePorts: ports,
+    }), `成功创建 ${ports.length} 个代理`);
   };
 
   const handleUpdateProxy = async () => {
@@ -423,34 +435,6 @@ export default function Proxies() {
     }
   };
 
-  // 获取用户端口配额信息
-  const loadUserPortInfo = async () => {
-    try {
-      const authUser = getStoredJson<Partial<User>>('user', {});
-      if (authUser.is_admin) {
-        // 管理员没有端口限制
-        setUserPortInfo(null);
-        return;
-      }
-
-      if (authUser.id) {
-        const response = await userService.getUsers();
-        if (response.success && response.data) {
-          const currentUser = response.data.find((u: any) => u.id === authUser.id);
-          if (currentUser) {
-            setUserPortInfo({
-              maxPortCount: currentUser.maxPortCount,
-              currentPortCount: currentUser.currentPortCount || 0,
-              allowedPortRange: currentUser.allowedPortRange,
-            });
-          }
-        }
-      }
-    } catch (error) {
-      console.error('加载端口配额信息失败:', error);
-    }
-  };
-
   // 监听远程端口输入变化，实时解析
   useEffect(() => {
     if (!formData.remotePort) {
@@ -466,7 +450,7 @@ export default function Proxies() {
 
   // 筛选节点
   const getFilteredNodes = () => {
-    return availableNodes.filter((node) => {
+    return nodes.filter((node) => {
       // 搜索过滤
       if (nodeSearchQuery) {
         const query = nodeSearchQuery.toLowerCase();
@@ -1133,11 +1117,12 @@ export default function Proxies() {
                       {editingGroupId ? '编辑代理组' : editingProxy ? '编辑代理' : '创建新代理'}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      {editingGroupId ? '修改代理组共享配置' : editingProxy ? '修改代理配置信息' : '添加一个新的端口映射规则'}
+                      {editingGroupId ? '修改代理组共享配置' : editingProxy ? '修改代理配置信息' : '配置域名或端口映射规则'}
                     </p>
                   </div>
                 </div>
                 <button
+                  disabled={creating}
                   onClick={() => {
                     setShowCreateModal(false);
                     setEditingProxy(null);
@@ -1154,19 +1139,20 @@ export default function Proxies() {
 
             {/* 可滚动内容区域 */}
             <div className="flex-1 overflow-y-auto px-6 py-4">
-              <div className="space-y-4">
+              <fieldset disabled={creating} className="min-w-0 space-y-4">
                 {!editingGroupId && (
                   <div>
-                    <label className="block text-sm font-semibold text-foreground mb-3">目标连接方式</label>
-                    <select value={formData.targetMode} disabled={!!editingProxy}
+                    <label htmlFor="proxy-mode" className="block text-sm font-semibold text-foreground mb-3">目标连接方式</label>
+                    <select id="proxy-mode" value={formData.targetMode} disabled={!!editingProxy}
                       onChange={(e) => setFormData({ ...formData, targetMode: e.target.value,
-                        type: e.target.value === 'direct' ? 'http' : 'tcp', domain: '',
+                        type: dualProtocol ? 'http-https' : e.target.value === 'direct' ? 'http' : 'tcp',
+                        domain: dualProtocol ? formData.domain : '',
                         remotePort: e.target.value === 'direct' ? '80' : '', upstreamUrl: '' })}
                       className="w-full px-4 py-3 border border-border rounded-xl bg-muted/50 disabled:opacity-60">
                       <option value="client">内网 Client 隧道</option>
                       <option value="direct">公网直连（无需 Client）</option>
                     </select>
-                    {formData.targetMode === 'direct' && <p className="text-xs text-muted-foreground mt-2">节点直接连接目标服务，无需创建或安装 Client。</p>}
+                    {isDirect && <p className="text-xs text-muted-foreground mt-2">节点直接连接目标服务，无需创建或安装 Client。</p>}
                   </div>
                 )}
                 {/* 客户端选择 */}
@@ -1273,7 +1259,7 @@ export default function Proxies() {
                   ) : (
                     <>
                       {/* 搜索和筛选 */}
-                      {availableNodes.length > 3 && (
+                      {nodes.length > 3 && (
                         <div className="mb-3 space-y-2">
                           {/* 搜索框 */}
                           <div className="relative">
@@ -1314,7 +1300,7 @@ export default function Proxies() {
                       )}
 
                       <div className="grid grid-cols-1 gap-2 max-h-48 overflow-y-auto pr-1">
-                        {availableNodes.length === 0 ? (
+                        {nodes.length === 0 ? (
                           <div className="text-center py-8 text-muted-foreground text-sm">
                             暂无可用节点
                           </div>
@@ -1403,8 +1389,9 @@ export default function Proxies() {
                   )}
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">代理名称 *</label>
+                  <label htmlFor="proxy-name" className="block text-sm font-medium text-foreground mb-1.5">代理名称 *</label>
                   <input
+                    id="proxy-name"
                     type="text"
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
@@ -1412,56 +1399,104 @@ export default function Proxies() {
                     className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className={dualProtocol && isDirect ? '' : 'grid grid-cols-1 sm:grid-cols-2 gap-4'}>
                   <div>
-                    <label className="block text-sm font-medium text-foreground mb-1.5">代理类型 *</label>
+                    <label htmlFor="proxy-type" className="block text-sm font-medium text-foreground mb-1.5">代理类型 *</label>
                     <select
+                      id="proxy-type"
                       value={formData.type}
-                      onChange={(e) => {
-                        const type = e.target.value;
-                        const port = type === 'http' ? '80' : type === 'https' ? '443' : '';
-                        setFormData({ ...formData, type, remotePort: port || formData.remotePort,
-                          localPort: formData.localPort || port });
-                      }}
+                      onChange={(e) => handleProxyTypeChange(e.target.value)}
                       className="w-full px-4 py-3 border border-border rounded-xl text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
                     >
                       {formData.targetMode === 'client' && <option value="tcp">TCP</option>}
                       {formData.targetMode === 'client' && <option value="udp">UDP</option>}
                       {!editingGroupId && !editingProxy?.groupId && <option value="http">HTTP（Host 分流）</option>}
                       {!editingGroupId && !editingProxy?.groupId && <option value="https">HTTPS（SNI 透传）</option>}
+                      {!editingGroupId && !editingProxy && <option value="http-https">HTTP + HTTPS</option>}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium text-foreground mb-1.5">{formData.targetMode === 'direct' ? '目标地址 *' : '客户端本地 IP *'}</label>
+                  {(!dualProtocol || !isDirect) && <div>
+                    <label className="block text-sm font-medium text-foreground mb-1.5">{isDirect ? '目标地址 *' : '客户端本地 IP *'}</label>
                     <input
                       type="text"
-                      value={formData.targetMode === 'direct' ? formData.upstreamUrl : formData.localIP}
-                      onChange={(e) => setFormData({ ...formData, [formData.targetMode === 'direct' ? 'upstreamUrl' : 'localIP']: e.target.value })}
-                      placeholder={formData.targetMode === 'direct' ? 'https://origin.example.com:443' : '127.0.0.1'}
+                      value={isDirect ? formData.upstreamUrl : formData.localIP}
+                      onChange={(e) => setFormData({ ...formData, [isDirect ? 'upstreamUrl' : 'localIP']: e.target.value })}
+                      placeholder={isDirect ? 'https://origin.example.com:443' : '127.0.0.1'}
                       className="w-full px-4 py-3 border border-border rounded-xl text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
                     />
-                    {formData.targetMode === 'direct' && <p className="text-xs text-muted-foreground mt-2">
-                      HTTP 入口可连接 http:// 或 https:// 目标；HTTPS 透传需使用 https://。仅填写协议、主机和端口。
+                    {isDirect && <p className="text-xs text-muted-foreground mt-2">
+                      HTTP 入口可连接 http:// 或 https:// 目标。HTTPS 透传需使用 https://。仅填写协议、主机和端口。
                     </p>}
-                  </div>
+                  </div>}
                 </div>
-                {['http', 'https'].includes(formData.type) && (
+                {isDomain && (
                   <div>
-                    <label className="block text-sm font-medium text-foreground mb-1.5">域名 *</label>
+                    <label htmlFor="proxy-domain" className="block text-sm font-medium text-foreground mb-1.5">域名 *</label>
                     <input
+                      id="proxy-domain"
                       value={formData.domain}
                       onChange={(e) => setFormData({ ...formData, domain: e.target.value })}
                       placeholder="app.example.com 或 *.example.com"
-                      className="w-full px-4 py-3 border border-border rounded-xl bg-muted/50"
+                      className="w-full px-4 py-3 border border-border rounded-xl bg-muted/50 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
                     />
                     <p className="text-xs text-muted-foreground mt-2">
                       将域名解析到节点 IP。支持 *.example.com，匹配一级及更深子域名，不含根域名。
-                      同协议可共享节点端口：精确域名优先，其次匹配后缀最长的通配符；重复规则不可用。
-                      {formData.type === 'https' ? ' HTTPS 证书由目标网站管理，按可见 SNI 透传，不支持 HTTP/3。' : ' 按 HTTP Host 分流，支持 WebSocket。'}
+                      {dualProtocol
+                        ? 'HTTP 按 Host 分流。HTTPS 按 SNI 透传，目标网站需配置该域名的证书。'
+                        : <>
+                            同协议可共享节点端口，精确域名优先，其次匹配后缀最长的通配符。重复规则不可用。
+                            {formData.type === 'https' ? ' HTTPS 证书由目标网站管理，按可见 SNI 透传，不支持 HTTP/3。' : ' 按 HTTP Host 分流，支持 WebSocket。'}
+                          </>}
                     </p>
                   </div>
                 )}
-                {editingGroupId ? (
+                {dualProtocol ? (
+                  <div className="space-y-2">
+                    <div className="rounded-xl border border-border divide-y divide-border">
+                      {domainProtocols.map((protocol) => {
+                        const endpoint = endpoints[protocol];
+                        const label = protocol.toUpperCase();
+                        const target = isDirect ? 'upstreamUrl' : 'localPort';
+                        const update = (field: keyof typeof endpoint, value: string) =>
+                          setEndpoints({ ...endpoints, [protocol]: { ...endpoint, [field]: value } });
+                        return (
+                          <div key={protocol} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-3">
+                            <span className="w-14 text-sm font-semibold text-foreground">{label}</span>
+                            <div className={`grid w-full gap-3 sm:flex-1 ${isDirect ? 'grid-cols-[minmax(0,1fr)_6rem]' : 'grid-cols-2'}`}>
+                              <label className="text-xs font-medium text-muted-foreground">
+                                {isDirect ? '目标地址' : '客户端本地端口'} *
+                                <input
+                                  aria-label={`${label} ${isDirect ? '目标地址' : '客户端本地端口'}`}
+                                  type={isDirect ? 'url' : 'text'}
+                                  inputMode={isDirect ? 'url' : 'numeric'}
+                                  value={endpoint[target]}
+                                  onChange={(e) => update(target, e.target.value)}
+                                  placeholder={isDirect ? `${protocol}://origin.example.com` : defaultEndpoints[protocol].localPort}
+                                  className="mt-1.5 w-full px-3 py-2 border border-border rounded-lg bg-muted/50 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
+                                />
+                              </label>
+                              <label className="text-xs font-medium text-muted-foreground">
+                                节点端口 *
+                                <input
+                                  aria-label={`${label} 节点端口`}
+                                  inputMode="numeric"
+                                  value={endpoint.remotePort}
+                                  onChange={(e) => update('remotePort', e.target.value)}
+                                  placeholder={defaultEndpoints[protocol].remotePort}
+                                  className="mt-1.5 w-full px-3 py-2 border border-border rounded-lg bg-muted/50 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p className={`text-xs ${availablePorts !== null && availablePorts < 2 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                      将创建 2 条独立代理，占用 2 个端口配额。{availablePorts !== null && `当前剩余 ${availablePorts} 个。`}
+                      {isDirect && 'HTTPS 目标地址须以 https:// 开头。'}
+                    </p>
+                  </div>
+                ) : editingGroupId ? (
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-sm font-medium text-foreground">端口映射 ({editingGroupPorts.length} 个)</label>
@@ -1563,7 +1598,7 @@ export default function Proxies() {
                     />
 
                     {/* 端口解析结果显示 */}
-                    {formData.remotePort && (
+                    {!editingProxy && formData.remotePort && (
                       <div className="mt-2 space-y-2">
                         {portParseError ? (
                           <div className="p-3 bg-red-50 border border-red-200 rounded-lg">
@@ -1617,39 +1652,39 @@ export default function Proxies() {
                             </div>
 
                             {/* 端口配额验证 */}
-                            {userPortInfo && userPortInfo.maxPortCount !== null && (
+                            {maxPortCount !== null && (
                               <div className={`p-3 border rounded-lg ${
-                                parsedPorts.length + userPortInfo.currentPortCount > userPortInfo.maxPortCount
+                                parsedPorts.length + proxies.length > maxPortCount
                                   ? 'bg-red-50 border-red-200'
-                                  : parsedPorts.length + userPortInfo.currentPortCount > userPortInfo.maxPortCount * 0.8
+                                  : parsedPorts.length + proxies.length > maxPortCount * 0.8
                                   ? 'bg-amber-50 border-amber-200'
                                   : 'bg-green-50 border-green-200'
                               }`}>
                                 <div className="flex items-start gap-2">
                                   <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className={`w-4 h-4 mt-0.5 flex-shrink-0 ${
-                                    parsedPorts.length + userPortInfo.currentPortCount > userPortInfo.maxPortCount
+                                    parsedPorts.length + proxies.length > maxPortCount
                                       ? 'text-red-600'
-                                      : parsedPorts.length + userPortInfo.currentPortCount > userPortInfo.maxPortCount * 0.8
+                                      : parsedPorts.length + proxies.length > maxPortCount * 0.8
                                       ? 'text-amber-600'
                                       : 'text-green-600'
                                   }`}>
                                     <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
                                   </svg>
                                   <div className={`text-xs flex-1 ${
-                                    parsedPorts.length + userPortInfo.currentPortCount > userPortInfo.maxPortCount
+                                    parsedPorts.length + proxies.length > maxPortCount
                                       ? 'text-red-700'
-                                      : parsedPorts.length + userPortInfo.currentPortCount > userPortInfo.maxPortCount * 0.8
+                                      : parsedPorts.length + proxies.length > maxPortCount * 0.8
                                       ? 'text-amber-700'
                                       : 'text-green-700'
                                   }`}>
                                     <p className="font-medium mb-1">端口配额</p>
                                     <div className="space-y-1">
-                                      <p>当前已用: {userPortInfo.currentPortCount} / {userPortInfo.maxPortCount}</p>
+                                      <p>当前已用: {proxies.length} / {maxPortCount}</p>
                                       <p>本次创建: {parsedPorts.length} 个</p>
                                       <p className="font-semibold">
-                                        创建后: {userPortInfo.currentPortCount + parsedPorts.length} / {userPortInfo.maxPortCount}
-                                        {parsedPorts.length + userPortInfo.currentPortCount > userPortInfo.maxPortCount && (
-                                          <span className="text-red-600"> (超出配额 {parsedPorts.length + userPortInfo.currentPortCount - userPortInfo.maxPortCount} 个)</span>
+                                        创建后: {proxies.length + parsedPorts.length} / {maxPortCount}
+                                        {parsedPorts.length + proxies.length > maxPortCount && (
+                                          <span className="text-red-600"> (超出配额 {parsedPorts.length + proxies.length - maxPortCount} 个)</span>
                                         )}
                                       </p>
                                     </div>
@@ -1686,13 +1721,14 @@ export default function Proxies() {
                     </label>
                   </div>
                 )}
-              </div>
+              </fieldset>
             </div>
 
             {/* 固定底部按钮 */}
             <div className="flex-shrink-0 px-6 py-4 border-t border-border bg-muted/50">
               <div className="flex gap-3">
                 <button
+                  disabled={creating}
                   onClick={() => {
                     setShowCreateModal(false);
                     setEditingProxy(null);
@@ -1703,10 +1739,11 @@ export default function Proxies() {
                   取消
                 </button>
                 <button
+                  disabled={creating}
                   onClick={editingGroupId ? handleUpdateGroup : (editingProxy ? handleUpdateProxy : handleCreateProxy)}
                   className="flex-1 px-4 py-2.5 bg-primary text-primary-foreground font-medium rounded-xl hover:bg-primary/90 shadow-sm transition-all"
                 >
-                  {(editingProxy || editingGroupId) ? '更新' : '创建'}
+                  {creating ? '创建中…' : (editingProxy || editingGroupId) ? '更新' : dualProtocol ? '创建 2 条代理' : '创建'}
                 </button>
               </div>
             </div>

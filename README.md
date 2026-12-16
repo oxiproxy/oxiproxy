@@ -534,6 +534,7 @@ Controller 提供 RESTful API，前缀为 `/api`：
 | `/clients` | GET/POST | 客户端列表/创建 |
 | `/clients/{id}` | GET/DELETE | 客户端详情/删除 |
 | `/proxies` | GET/POST | 隧道列表/创建 |
+| `/proxies/http-https` | POST | 为同一域名同时创建 HTTP 和 HTTPS 代理 |
 | `/proxies/{id}` | PUT/DELETE | 隧道更新/删除 |
 | `/nodes` | GET/POST | 节点列表/创建 |
 | `/nodes/{id}` | PUT/DELETE | 节点更新/删除 |
@@ -808,7 +809,11 @@ cd dashboard && bun run lint                           # 前端检查
 
 ### HTTP 域名分流与 HTTPS SNI 透传
 
-多个 Client 可以使用不同域名共享同一 Node 的 80、443 端口。在面板「代理」中新建单条代理，选择 **HTTP（Host 分流）** 或 **HTTPS（SNI 透传）**，填写域名、节点端口及 Client 的本地服务地址。例如：
+在「代理」→「新建代理」中选择 **HTTP + HTTPS**，填写一次名称和域名，即可同时开启两个入口。HTTP 默认将节点的 80 端口转发到本地 80，HTTPS 默认将 443 转发到本地 443。两组端口都可修改，节点上的两个端口必须不同。HTTPS 透传到目标网站，由目标网站提供匹配域名的证书。
+
+例如填写名称 `web` 后，列表会出现 `web-http` 和 `web-https` 两条规则，各占一个代理配额，可分别编辑、停用或删除。如果已创建其中一条，选择另一种单协议补齐即可。双协议创建遇到冲突或配额不足时不会覆盖已有规则，也不会只保存一条。
+
+多个 Client 可以使用不同域名共享同一 Node 的 80、443 端口。下表的四条规则可通过两次双协议创建完成。
 
 | 类型 | 域名 | 节点端口 | Client | 本地目标 |
 |------|------|----------|--------|----------|
@@ -826,7 +831,27 @@ cd dashboard && bun run lint                           # 前端检查
 - HTTPS 缺少 SNI、SNI 未匹配或无效握手会关闭连接，无默认回退 Client。ECH 隐藏的真实域名无法用于分流。此功能不提供 UDP 443 / HTTP/3 分流，也不提供明文 HTTP/2 入口。
 - 初始 HTTP 请求头等待上限为 10 秒、缓冲上限为 32 KiB；TLS ClientHello 等待上限为 10 秒、读取上限为 64 KiB；每个共享端口最多同时接收 1024 条连接。
 
-升级时需同时更新 Controller（含新版面板）和 Node，再创建域名代理。Controller 启动时自动迁移数据库，为旧代理填入空域名；Client 的隧道数据协议不变，无须为此功能更新 Client。Node 版本过旧时不能使用域名代理。升级前请按现有运维流程备份数据库。
+从不支持域名分流的旧版升级时，需同时更新 Controller（含新版面板）和 Node，再创建域名代理。Controller 启动时自动迁移数据库，为旧代理填入空域名；Client 的隧道数据协议不变，无须为此功能更新 Client。Node 版本过旧时不能使用域名代理。升级前请按现有运维流程备份数据库。
+
+#### 一次创建两个入口
+
+向 `POST /api/proxies/http-https` 提交以下配置，成功时按 HTTP、HTTPS 的顺序返回两条代理。此接口支持与单协议相同的精确域名和通配符域名。
+
+```json
+{
+  "name": "web",
+  "domain": "app.example.com",
+  "nodeId": 1,
+  "client_id": "2",
+  "localIP": "127.0.0.1",
+  "http": { "remotePort": 80, "localPort": 8080 },
+  "https": { "remotePort": 443, "localPort": 8443 }
+}
+```
+
+使用公网直连时，省略 `client_id` 和 `localIP`，将两个入口的 `localPort` 分别换为 `upstreamUrl`。HTTPS 入口的目标必须使用 `https://`。
+
+已支持相应单协议的部署只需更新 Controller（含面板）。本地验证可在构建面板并执行 `cargo build -p controller -p node -p client` 后运行 `python3 tests/http_https_proxy_e2e.py`。脚本通过 OpenSSL 生成临时测试证书，验证两种连接方式、端口冲突和配额回滚。
 
 #### 公网直连（无需 Client）
 
@@ -878,7 +903,7 @@ sudo ./client restart --service-name my-client
 
 #### 通配符域名
 
-在「代理」→「新建代理」选择 HTTP 或 HTTPS，域名可填写 `*.yunnet.top`。
+在「代理」→「新建代理」选择 HTTP、HTTPS 或 HTTP + HTTPS，域名可填写 `*.yunnet.top`。
 例如 Client1 使用 `*.yunnet.top`，Client2 使用 `nas.yunnet.top`，两条规则选择相同 Node、相同协议和节点端口：`xxx.yunnet.top` 进入 Client1，`nas.yunnet.top` 进入 Client2。
 
 - 精确域名优先，其次是后缀最长的通配符，与创建顺序无关。例如 `*.home.yunnet.top` 优先于 `*.yunnet.top`。
