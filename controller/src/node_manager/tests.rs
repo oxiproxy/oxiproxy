@@ -26,12 +26,12 @@ async fn old_session_cleanup_preserves_reconnected_node_and_log_commands() {
     let manager = Arc::new(NodeManager::new());
     let (old_tx, _old_rx) = mpsc::channel(4);
     manager
-        .register_node_stream(1, old_tx.clone(), &db)
+        .register_node_stream(1, old_tx.clone(), &db, true)
         .await
         .unwrap();
     let (new_tx, mut new_rx) = mpsc::channel(4);
     manager
-        .register_node_stream(1, new_tx.clone(), &db)
+        .register_node_stream(1, new_tx.clone(), &db, true)
         .await
         .unwrap();
 
@@ -86,7 +86,7 @@ async fn live_status_overrides_stale_database_values_and_controller_restart() {
     let mut nodes = vec![node(&db, 1).await];
     let (tx, _rx) = mpsc::channel(4);
     manager
-        .register_node_stream(1, tx.clone(), &db)
+        .register_node_stream(1, tx.clone(), &db, true)
         .await
         .unwrap();
     assert!(!nodes[0].is_online);
@@ -115,11 +115,11 @@ async fn closed_stream_is_offline_in_lists_and_operation_targets_without_affecti
     let (first_tx, first_rx) = mpsc::channel(4);
     let (second_tx, _second_rx) = mpsc::channel(4);
     manager
-        .register_node_stream(1, first_tx.clone(), &db)
+        .register_node_stream(1, first_tx.clone(), &db, true)
         .await
         .unwrap();
     manager
-        .register_node_stream(2, second_tx, &db)
+        .register_node_stream(2, second_tx, &db, true)
         .await
         .unwrap();
     drop(first_rx);
@@ -149,13 +149,13 @@ async fn reconnect_cleanup_and_health_sync_preserve_the_current_session() {
     let manager = NodeManager::new();
     let (mut tx, mut rx) = mpsc::channel(4);
     manager
-        .register_node_stream(1, tx.clone(), &db)
+        .register_node_stream(1, tx.clone(), &db, true)
         .await
         .unwrap();
     for _ in 0..20 {
         let (next_tx, next_rx) = mpsc::channel(4);
         let (registered, synced, removed) = tokio::join!(
-            manager.register_node_stream(1, next_tx.clone(), &db),
+            manager.register_node_stream(1, next_tx.clone(), &db, true),
             manager.sync_online_status(&db),
             manager.unregister_node_stream(1, &tx, &db),
         );
@@ -179,7 +179,7 @@ async fn status_updates_preserve_node_settings_and_last_online_time_on_disconnec
     let manager = NodeManager::new();
     let (tx, _rx) = mpsc::channel(4);
     manager
-        .register_node_stream(1, tx.clone(), &db)
+        .register_node_stream(1, tx.clone(), &db, true)
         .await
         .unwrap();
     let last_online = node(&db, 1).await.last_online_at;
@@ -195,4 +195,21 @@ async fn status_updates_preserve_node_settings_and_last_online_time_on_disconnec
     assert_eq!(node.tunnel_port, 17000);
     assert_eq!(node.tunnel_protocol, "kcp");
     assert_eq!(node.version.as_deref(), Some("0.1.39"));
+}
+
+#[tokio::test]
+async fn legacy_node_cannot_silently_acknowledge_an_ignored_port_change() {
+    let db = database().await;
+    let manager = NodeManager::new();
+    let (tx, mut rx) = mpsc::channel(4);
+    manager
+        .register_node_stream(1, tx, &db, false)
+        .await
+        .unwrap();
+    let err = manager
+        .update_tunnel(1, "kcp", Some(18000))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("升级节点"));
+    assert!(rx.try_recv().is_err());
 }

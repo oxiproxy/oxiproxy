@@ -90,11 +90,6 @@ impl AgentServerService for AgentServerServiceImpl {
             };
 
             let node_id = node_model.id;
-            let node_name = node_model.name.clone();
-            let authoritative_protocol = node_model.tunnel_protocol.clone();
-            let node_speed_limit = node_model.speed_limit;
-            let node_tunnel_port = node_model.tunnel_port;
-            let current_tunnel_addr = node_model.tunnel_addr.clone();
 
             // 查询地理位置信息
             let geo_info = if let Some(ref ip) = client_ip {
@@ -102,6 +97,21 @@ impl AgentServerService for AgentServerServiceImpl {
             } else {
                 None
             };
+
+            // 地理位置查询期间可能发生编辑，按最新配置注册，并与在线切换串行。
+            let update_guard = node_manager.lock_tunnel_update(node_id).await;
+            let node_model = match Node::find_by_id(node_id).one(db).await {
+                Ok(Some(n)) if n.secret == register_req.token => n,
+                _ => {
+                    let _ = tx.send(Err(Status::unavailable("无法加载节点配置"))).await;
+                    return;
+                }
+            };
+            let node_name = node_model.name.clone();
+            let authoritative_protocol = node_model.tunnel_protocol.clone();
+            let node_speed_limit = node_model.speed_limit;
+            let node_tunnel_port = node_model.tunnel_port;
+            let current_tunnel_addr = node_model.tunnel_addr.clone();
 
             // 更新节点信息（tunnel_port 和 tunnel_protocol 均以 Controller DB 为权威来源）
             let mut active: crate::entity::node::ActiveModel = node_model.into();
@@ -164,11 +174,12 @@ impl AgentServerService for AgentServerServiceImpl {
 
             // 3. 将 stream sender 注册到 NodeManager
             if let Err(error) = node_manager
-                .register_node_stream(node_id, tx.clone(), db)
+                .register_node_stream(node_id, tx.clone(), db, register_req.supports_tunnel_port_update)
                 .await
             {
                 error!(%error, %node_id, "更新节点在线状态失败");
             }
+            drop(update_guard);
             if let Err(error) = node_manager.send_direct_snapshot(node_id).await {
                 warn!(%error, %node_id, "恢复公网直连代理失败");
             }

@@ -76,6 +76,16 @@ pub struct UpdateNodeRequest {
     pub speed_limit: Option<Option<i64>>,
 }
 
+fn validate_tunnel(protocol: &str, port: i32) -> Result<(), &'static str> {
+    if !matches!(protocol, "quic" | "kcp" | "tcp") {
+        return Err("无效的隧道协议");
+    }
+    if !(1..=65535).contains(&port) {
+        return Err("无效的隧道端口");
+    }
+    Ok(())
+}
+
 /// GET /api/nodes — 列出节点（管理员看全部，普通用户看可用的）
 pub async fn list_nodes(
     Extension(auth_user_opt): Extension<Option<AuthUser>>,
@@ -149,6 +159,12 @@ pub async fn create_node(
         return (StatusCode::FORBIDDEN, ApiResponse::<node::Model>::error("Only admin can manage nodes".to_string()));
     }
 
+    let protocol = req.tunnel_protocol.unwrap_or_else(|| "quic".to_string());
+    let port = req.tunnel_port.unwrap_or(7000);
+    if let Err(e) = validate_tunnel(&protocol, port) {
+        return (StatusCode::BAD_REQUEST, ApiResponse::<node::Model>::error(e.to_string()));
+    }
+
     let now = Utc::now().naive_utc();
     let new_node = node::ActiveModel {
         id: NotSet,
@@ -160,8 +176,8 @@ pub async fn create_node(
         public_ip: Set(None),
         description: Set(req.description),
         tunnel_addr: Set(req.tunnel_addr.unwrap_or_default()),
-        tunnel_port: Set(req.tunnel_port.unwrap_or(7000)),
-        tunnel_protocol: Set(req.tunnel_protocol.unwrap_or_else(|| "quic".to_string())),
+        tunnel_port: Set(port),
+        tunnel_protocol: Set(protocol),
         kcp_config: Set(req.kcp_config),
         node_type: Set(req.node_type.unwrap_or_else(|| "shared".to_string())),
         max_proxy_count: Set(req.max_proxy_count),
@@ -240,6 +256,7 @@ pub async fn update_node(
         return (StatusCode::FORBIDDEN, ApiResponse::<node::Model>::error("Only admin can manage nodes".to_string()));
     }
 
+    let _update = app_state.node_manager.lock_tunnel_update(id).await;
     let db = get_connection().await;
     let node_model = match Node::find_by_id(id).one(db).await {
         Ok(Some(n)) => n,
@@ -247,11 +264,29 @@ pub async fn update_node(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiResponse::<node::Model>::error(format!("Failed to find node: {}", e))),
     };
 
-    // 保存旧的协议值，用于检测变更
-    let old_protocol = node_model.tunnel_protocol.clone();
-    let old_speed_limit = node_model.speed_limit;
-    let new_protocol_opt = req.tunnel_protocol.clone();
+    let new_protocol = req.tunnel_protocol.as_deref().unwrap_or(&node_model.tunnel_protocol);
+    let new_port = req.tunnel_port.unwrap_or(node_model.tunnel_port);
+    if let Err(e) = validate_tunnel(new_protocol, new_port) {
+        return (StatusCode::BAD_REQUEST, ApiResponse::<node::Model>::error(e.to_string()));
+    }
+    let port_changed = new_port != node_model.tunnel_port;
+    let listener_changed = new_protocol != node_model.tunnel_protocol || port_changed;
+    let refresh_clients = listener_changed
+        || req.tunnel_addr.as_ref().is_some_and(|addr| addr != &node_model.tunnel_addr)
+        || (new_protocol == "kcp" && req.kcp_config.is_some() && req.kcp_config != node_model.kcp_config);
 
+    // 在线节点先确认新监听可以绑定。离线节点在下次注册时读取数据库配置。
+    let switched = listener_changed && app_state.node_manager.get_loaded_node_ids().await.contains(&id);
+    if switched {
+        if let Err(e) = app_state.node_manager.update_tunnel(id, new_protocol, port_changed.then_some(new_port as u16)).await {
+            warn!("更新节点 #{} 隧道监听失败: {}", id, e);
+            return (StatusCode::CONFLICT, ApiResponse::<node::Model>::error(e.to_string()));
+        }
+    }
+
+    let old_protocol = node_model.tunnel_protocol.clone();
+    let old_port = node_model.tunnel_port;
+    let old_speed_limit = node_model.speed_limit;
     let mut active: node::ActiveModel = node_model.into();
 
     if let Some(name) = req.name {
@@ -275,8 +310,8 @@ pub async fn update_node(
     if let Some(tunnel_port) = req.tunnel_port {
         active.tunnel_port = Set(tunnel_port);
     }
-    if let Some(ref tunnel_protocol) = new_protocol_opt {
-        active.tunnel_protocol = Set(tunnel_protocol.clone());
+    if let Some(tunnel_protocol) = req.tunnel_protocol {
+        active.tunnel_protocol = Set(tunnel_protocol);
     }
     if req.kcp_config.is_some() {
         active.kcp_config = Set(req.kcp_config);
@@ -303,28 +338,9 @@ pub async fn update_node(
 
     match active.update(db).await {
         Ok(mut updated) => {
-            // 检查协议是否变更
-            if let Some(ref new_protocol) = new_protocol_opt {
-                if new_protocol != &old_protocol {
-                    info!("节点 #{} 协议变更: {} -> {}", id, old_protocol, new_protocol);
-
-                    // 检查节点是否在线
-                    let connected_ids = app_state.node_manager.get_loaded_node_ids().await;
-                    if connected_ids.contains(&id) {
-                        // 推送协议更新到在线节点
-                        if let Err(e) = app_state.node_manager.send_update_protocol(id, new_protocol).await {
-                            warn!("推送协议更新到节点 #{} 失败: {}", id, e);
-                        } else {
-                            info!("已推送协议更新到节点 #{}", id);
-                        }
-                    }
-
-                    // 通知该节点上的所有客户端刷新配置
-                    app_state.client_stream_manager.notify_clients_for_node(id).await;
-                }
+            if refresh_clients {
+                app_state.client_stream_manager.notify_clients_for_node(id).await;
             }
-
-            // gRPC 模式下节点会主动重连，无需手动更新连接
 
             // 如果 speed_limit 变更，推送到在线节点
             if updated.speed_limit != old_speed_limit {
@@ -345,7 +361,17 @@ pub async fn update_node(
                 .await;
             (StatusCode::OK, ApiResponse::success(updated))
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, ApiResponse::<node::Model>::error(format!("Failed to update node: {}", e))),
+        Err(e) => {
+            if switched {
+                if let Err(error) = app_state.node_manager.update_tunnel(id, &old_protocol, port_changed.then_some(old_port as u16)).await {
+                    warn!("恢复节点 #{} 原隧道监听失败: {}", id, error);
+                }
+            }
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiResponse::<node::Model>::error(format!("Failed to update node: {}", e)),
+            )
+        }
     }
 }
 

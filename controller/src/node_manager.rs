@@ -4,12 +4,13 @@
 //! 根据客户端所属节点自动路由操作到正确的节点。
 
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Mutex, OwnedMutexGuard, RwLock};
 use tracing::{info, warn};
 
 use common::grpc::oxiproxy;
@@ -25,6 +26,7 @@ use crate::migration::get_connection;
 
 /// 单个节点的 gRPC 流连接
 struct NodeStream {
+    supports_tunnel_port_update: bool,
     tx: mpsc::Sender<Result<oxiproxy::ControllerToAgentMessage, tonic::Status>>,
     pending: PendingRequests<oxiproxy::AgentServerResponse>,
 }
@@ -33,12 +35,14 @@ struct NodeStream {
 pub struct NodeManager {
     /// node_id -> gRPC 流连接
     streams: RwLock<HashMap<i64, NodeStream>>,
+    tunnel_updates: Mutex<HashMap<i64, Weak<Mutex<()>>>>,
 }
 
 impl NodeManager {
     pub fn new() -> Self {
         Self {
             streams: RwLock::new(HashMap::new()),
+            tunnel_updates: Mutex::new(HashMap::new()),
         }
     }
 
@@ -50,14 +54,31 @@ impl NodeManager {
         Ok(())
     }
 
+    /// 同一节点的配置读取、推送和保存需要串行，等待节点响应时不持有流表的锁。
+    pub async fn lock_tunnel_update(&self, node_id: i64) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.tunnel_updates.lock().await;
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            let entry = locks.entry(node_id).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(Mutex::new(()));
+                *entry = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        lock.lock_owned().await
+    }
+
     /// 注册一个 Agent Server 的 gRPC 流
     pub async fn register_node_stream(
         &self,
         node_id: i64,
         tx: mpsc::Sender<Result<oxiproxy::ControllerToAgentMessage, tonic::Status>>,
         db: &DatabaseConnection,
+        supports_tunnel_port_update: bool,
     ) -> Result<()> {
         let stream = NodeStream {
+            supports_tunnel_port_update,
             tx,
             pending: PendingRequests::new(),
         };
@@ -147,6 +168,12 @@ impl NodeManager {
             let streams = self.streams.read().await;
             let stream = streams.get(&node_id)
                 .ok_or_else(|| anyhow!("节点 #{} 未连接", node_id))?;
+
+            if let ControllerPayload::UpdateProtocol(cmd) = &payload {
+                if cmd.tunnel_port.is_some() && !stream.supports_tunnel_port_update {
+                    return Err(anyhow!("该节点不支持在线修改隧道端口，请先升级节点"));
+                }
+            }
 
             let (request_id, rx) = stream.pending.register().await;
             (request_id, rx, stream.tx.clone())
@@ -249,11 +276,12 @@ impl NodeManager {
         }
     }
 
-    /// 向节点推送协议变更命令
-    pub async fn send_update_protocol(&self, node_id: i64, protocol: &str) -> Result<()> {
+    /// 将协议和端口作为一次监听变更下发。
+    pub async fn update_tunnel(&self, node_id: i64, protocol: &str, port: Option<u16>) -> Result<()> {
         let cmd = ControllerPayload::UpdateProtocol(oxiproxy::UpdateProtocolCommand {
             request_id: String::new(),
             tunnel_protocol: protocol.to_string(),
+            tunnel_port: port.map(u32::from),
         });
 
         let resp = self.send_command_and_wait(node_id, cmd).await?;
@@ -263,7 +291,7 @@ impl NodeManager {
                 if ack.success {
                     Ok(())
                 } else {
-                    Err(anyhow!("协议更新失败: {}", ack.error.unwrap_or_default()))
+                    Err(anyhow!("隧道监听更新失败: {}", ack.error.unwrap_or_default()))
                 }
             }
             _ => Err(anyhow!("收到意外的响应类型")),

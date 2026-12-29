@@ -128,8 +128,8 @@ pub async fn run_server_controller_mode(
     ));
 
     // 创建并启动隧道管理器（使用 Controller 下发的权威协议）
-    let tunnel_manager = Arc::new(tunnel_manager::TunnelManager::new(proxy_server.clone(), bind_port));
-    tunnel_manager.start(&authoritative_protocol, None).await?;
+    let tunnel_manager = Arc::new(tunnel_manager::TunnelManager::new(proxy_server.clone()));
+    tunnel_manager.configure(&authoritative_protocol, Some(bind_port.into())).await?;
 
     // 启动首次 Controller 命令处理器
     let grpc_client_clone = grpc_client.clone();
@@ -182,9 +182,8 @@ pub async fn run_server_controller_mode(
 
                         // 如果协议或端口变更，重启隧道
                         if !new_protocol.is_empty() {
-                            tunnel_manager_reconnect.update_port(new_tunnel_port);
-                            if let Err(e) = tunnel_manager_reconnect.switch_protocol(&new_protocol).await {
-                                error!("重连后切换协议失败: {}", e);
+                            if let Err(e) = tunnel_manager_reconnect.configure(&new_protocol, Some(new_tunnel_port.into())).await {
+                                error!("重连后更新隧道监听失败: {}", e);
                             }
                         }
 

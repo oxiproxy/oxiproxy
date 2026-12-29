@@ -42,7 +42,7 @@ pub async fn run_client(
     info!("控制器地址: {}", controller_url);
 
     // Controller 模式：通过 gRPC 双向流接收代理列表推送
-    let conn_manager = connection_manager::ConnectionManager::new(
+    let mut conn_manager = connection_manager::ConnectionManager::new(
         token.clone(),
         log_collector.clone(),
     );

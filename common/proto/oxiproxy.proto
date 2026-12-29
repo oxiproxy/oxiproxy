@@ -51,7 +51,7 @@ message ControllerToAgentMessage {
     GetStatusCommand get_status = 12;
     GetClientLogsCommand get_client_logs = 13;
     GetNodeLogsCommand get_node_logs = 14;
-    // Controller 主动推送协议变更
+    // Controller 主动推送隧道监听配置变更
     UpdateProtocolCommand update_protocol = 15;
     // Controller 主动推送速度限制变更
     UpdateSpeedLimitCommand update_speed_limit = 16;
@@ -118,6 +118,7 @@ message NodeRegisterRequest {
   reserved 2;  // 原 tunnel_port，已移至 NodeRegisterResponse 由 Controller 下发
   string tunnel_protocol = 3;
   string version = 4;  // 节点软件版本
+  bool supports_tunnel_port_update = 5;  // 旧节点会忽略 UpdateProtocolCommand 的端口字段
 }
 
 message NodeRegisterResponse {
@@ -257,7 +258,8 @@ message GetNodeLogsCommand {
 
 message UpdateProtocolCommand {
   string request_id = 1;
-  string tunnel_protocol = 2;  // "quic" 或 "kcp"
+  string tunnel_protocol = 2;  // "quic"、"kcp" 或 "tcp"
+  optional uint32 tunnel_port = 3;  // 旧版 Controller 未指定时保留原端口
 }
 
 message UpdateSpeedLimitCommand {

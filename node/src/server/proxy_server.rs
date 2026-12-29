@@ -15,7 +15,6 @@ use serde::{Serialize, Deserialize};
 
 use crate::server::traffic::TrafficManager;
 use crate::server::config_manager::ConfigManager;
-use common::KcpConfig;
 
 // 从共享库导入隧道模块
 use common::{
@@ -468,7 +467,7 @@ impl ProxyServer {
         Ok(())
     }
 
-    pub async fn run(&self, bind_addr: String) -> Result<()> {
+    pub async fn bind_quic(&self, bind_addr: SocketAddr) -> Result<Endpoint> {
         // 从配置管理器获取配置
         let idle_timeout = self.config_manager.get_number("idle_timeout", 60).await as u64;
         let max_streams = self.config_manager.get_number("max_concurrent_streams", 100).await as u32;
@@ -490,13 +489,17 @@ impl ProxyServer {
         )?;
         server_config.transport_config(Arc::new(transport_config));
 
-        let endpoint = Endpoint::server(server_config, bind_addr.parse()?)?;
+        let endpoint = Endpoint::server(server_config, bind_addr)?;
 
         info!("🚀 QUIC服务器启动成功!");
         info!("📡 监听地址: {}", bind_addr);
         info!("⏱️  空闲超时: {}秒 (心跳由客户端主动发送)", idle_timeout);
         info!("🔢 最大并发流: {}", max_streams);
 
+        Ok(endpoint)
+    }
+
+    pub async fn run_quic(&self, endpoint: &Endpoint) -> Result<()> {
         info!("⏳ 等待客户端连接...");
 
         // 接受客户端连接
@@ -540,12 +543,7 @@ impl ProxyServer {
     }
 
     /// Run KCP server on specified address
-    pub async fn run_kcp(&self, bind_addr: String, kcp_config: Option<KcpConfig>) -> Result<()> {
-        let addr: SocketAddr = bind_addr.parse()?;
-        let listener = KcpListener::new(addr, kcp_config).await?;
-
-        info!("KCP server started successfully!");
-        info!("KCP listening on: {}", bind_addr);
+    pub async fn run_kcp(&self, listener: KcpListener) -> Result<()> {
         info!("Waiting for KCP client connections...");
 
         let mut consecutive_errors: u32 = 0;
@@ -592,12 +590,7 @@ impl ProxyServer {
     }
 
     /// Run TCP+yamux server on specified address
-    pub async fn run_tcp(&self, bind_addr: String) -> Result<()> {
-        let addr: SocketAddr = bind_addr.parse()?;
-        let listener = TcpTunnelListener::new(addr).await?;
-
-        info!("TCP tunnel server started successfully!");
-        info!("TCP listening on: {}", bind_addr);
+    pub async fn run_tcp(&self, listener: TcpTunnelListener) -> Result<()> {
         info!("Waiting for TCP client connections...");
 
         let mut consecutive_errors: u32 = 0;
@@ -705,7 +698,7 @@ async fn handle_client_auth(
     }
 
     // 启动连接健康检查任务
-    let conn_health_check = conn.clone();
+    let health_connection = Arc::downgrade(&conn);
     let client_id_health = client_id;
     let client_name_health = client_name.clone();
     let connections_health = connections.clone();
@@ -721,6 +714,8 @@ async fn handle_client_auth(
             interval.tick().await;
 
             // 检查连接是否仍然有效
+            // 不能在两次检查之间持有已关闭的连接，否则会阻止隧道端口被复用。
+            let Some(conn_health_check) = health_connection.upgrade() else { break };
             if conn_health_check.close_reason().is_some() {
                 warn!("⚠️  检测到客户端连接已关闭: {}", client_name_health);
 
@@ -884,7 +879,7 @@ async fn handle_tunnel_client_auth(
     }
 
     // Start connection health check task
-    let conn_health_check = conn.clone();
+    let health_connection = Arc::downgrade(&conn);
     let client_id_health = client_id;
     let client_name_health = client_name.clone();
     let tunnel_connections_health = tunnel_connections.clone();
@@ -898,6 +893,8 @@ async fn handle_tunnel_client_auth(
         loop {
             interval.tick().await;
 
+            // 不能在两次检查之间持有已关闭的连接，否则会阻止隧道端口被复用。
+            let Some(conn_health_check) = health_connection.upgrade() else { break };
             if conn_health_check.close_reason().is_some() {
                 warn!("Detected KCP client connection closed: {}", client_name_health);
 

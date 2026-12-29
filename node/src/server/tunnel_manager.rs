@@ -1,123 +1,141 @@
-//! 隧道生命周期管理器
-//!
-//! 管理隧道监听器的启动、停止和协议切换。
-//! 通过 CancellationToken 实现可取消的监听循环。
+//! 统一处理节点注册、重连和在线配置更新时的隧道监听。
 
+use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::Duration;
+
+use anyhow::{ensure, Context, Result};
+use common::{KcpListener, TcpTunnelListener};
+use quinn::Endpoint;
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
-use tracing::{info, error, warn};
+use tokio::time::{sleep, Instant};
+use tracing::{error, info};
 
 use crate::server::proxy_server::ProxyServer;
-use common::KcpConfig;
 
 pub struct TunnelManager {
     proxy_server: Arc<ProxyServer>,
-    bind_port: RwLock<u16>,
-    current_protocol: RwLock<String>,
-    cancel_token: RwLock<Option<CancellationToken>>,
-    listener_handle: RwLock<Option<JoinHandle<()>>>,
+    current: Mutex<Option<RunningTunnel>>,
+}
+
+struct RunningTunnel {
+    protocol: String,
+    port: u16,
+    handle: JoinHandle<Result<()>>,
+    quic: Option<Endpoint>,
+}
+
+impl RunningTunnel {
+    async fn stop(self) {
+        self.handle.abort();
+        let _ = self.handle.await;
+        // 停止 accept 后已有 QUIC 连接仍会持有 UDP 端口。
+        if let Some(endpoint) = self.quic {
+            endpoint.close(0u32.into(), b"tunnel configuration changed");
+        }
+    }
 }
 
 impl TunnelManager {
-    pub fn new(proxy_server: Arc<ProxyServer>, bind_port: u16) -> Self {
+    pub fn new(proxy_server: Arc<ProxyServer>) -> Self {
         Self {
             proxy_server,
-            bind_port: RwLock::new(bind_port),
-            current_protocol: RwLock::new(String::new()),
-            cancel_token: RwLock::new(None),
-            listener_handle: RwLock::new(None),
+            current: Mutex::new(None),
         }
     }
 
-    /// 启动隧道监听器
-    pub async fn start(&self, protocol: &str, kcp_config: Option<KcpConfig>) -> anyhow::Result<()> {
-        self.stop().await;
+    pub async fn configure(&self, protocol: &str, port: Option<u32>) -> Result<()> {
+        ensure!(matches!(protocol, "quic" | "kcp" | "tcp"), "无效的隧道协议");
+        let mut current = self.current.lock().await;
+        let port = match port {
+            Some(port) => u16::try_from(port).context("无效的隧道端口")?,
+            None => current.as_ref().context("缺少隧道端口")?.port,
+        };
+        ensure!(port != 0, "无效的隧道端口");
 
-        let bind_addr = format!("0.0.0.0:{}", *self.bind_port.read().await);
-        let cancel = CancellationToken::new();
-        let cancel_clone = cancel.clone();
-        let proxy_server = self.proxy_server.clone();
-        let proto = protocol.to_string();
+        if let Some(old) = current.as_ref() {
+            if old.protocol == protocol && old.port == port && !old.handle.is_finished() {
+                return Ok(());
+            }
+            info!(
+                "隧道监听变更: {}:{} -> {}:{}",
+                old.protocol, old.port, protocol, port
+            );
+        }
 
-        let handle = tokio::spawn(async move {
-            tokio::select! {
-                result = async {
-                    match proto.as_str() {
-                        "kcp" => {
-                            info!("启动 KCP 隧道服务: {}", bind_addr);
-                            proxy_server.run_kcp(bind_addr, kcp_config).await
-                        }
-                        "tcp" => {
-                            info!("启动 TCP 隧道服务: {}", bind_addr);
-                            proxy_server.run_tcp(bind_addr).await
-                        }
-                        _ => {
-                            info!("启动 QUIC 隧道服务: {}", bind_addr);
-                            proxy_server.run(bind_addr).await
-                        }
+        // KCP 与 QUIC 共用同一 UDP 端口时，必须先释放旧套接字。
+        // 其余情况先绑定新端口，绑定失败时保留原监听。
+        let reuse_udp = current
+            .as_ref()
+            .is_some_and(|old| old.port == port && old.protocol != "tcp" && protocol != "tcp");
+        let next = if reuse_udp {
+            let old = current.take().unwrap();
+            let previous = old.protocol.clone();
+            old.stop().await;
+            match self.bind_after_close(protocol, port).await {
+                Ok(next) => next,
+                Err(err) => {
+                    match self.bind(&previous, port).await {
+                        Ok(restored) => *current = Some(restored),
+                        Err(e) => error!("恢复原隧道监听失败: {}", e),
                     }
-                } => {
-                    if let Err(e) = result {
-                        error!("隧道服务错误: {}", e);
-                    }
-                }
-                _ = cancel_clone.cancelled() => {
-                    info!("隧道服务已停止");
+                    return Err(err);
                 }
             }
-        });
-
-        *self.current_protocol.write().await = protocol.to_string();
-        *self.cancel_token.write().await = Some(cancel);
-        *self.listener_handle.write().await = Some(handle);
-
+        } else {
+            self.bind(protocol, port).await?
+        };
+        if let Some(old) = current.replace(next) {
+            old.stop().await;
+        }
         Ok(())
     }
 
-    /// 停止当前隧道监听器
-    pub async fn stop(&self) {
-        if let Some(cancel) = self.cancel_token.write().await.take() {
-            info!("正在停止当前隧道监听器...");
-            cancel.cancel();
-        }
-        if let Some(handle) = self.listener_handle.write().await.take() {
-            // 等待任务结束，超时 5 秒
-            match tokio::time::timeout(std::time::Duration::from_secs(5), handle).await {
-                Ok(_) => {}
-                Err(_) => {
-                    warn!("隧道监听器停止超时，强制终止");
+    async fn bind_after_close(&self, protocol: &str, port: u16) -> Result<RunningTunnel> {
+        // QUIC 关闭后仍有短暂的排空期，KCP 也在后台异步释放会话。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.bind(protocol, port).await {
+                Err(e)
+                    if Instant::now() < deadline
+                        && e.downcast_ref::<std::io::Error>()
+                            .is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse) =>
+                {
+                    sleep(Duration::from_millis(50)).await;
                 }
+                result => return result,
             }
         }
     }
 
-    /// 更新隧道端口（下次 start/switch_protocol 时生效）
-    pub fn update_port(&self, new_port: u16) {
-        // 使用 try_write 避免异步，端口更新总是在 switch_protocol 之前调用
-        if let Ok(mut port) = self.bind_port.try_write() {
-            if *port != new_port {
-                info!("隧道端口变更: {} -> {}", *port, new_port);
-                *port = new_port;
+    async fn bind(&self, protocol: &str, port: u16) -> Result<RunningTunnel> {
+        let addr = SocketAddr::from(([0, 0, 0, 0], port));
+        let server = self.proxy_server.clone();
+        let mut quic = None;
+        // 绑定成功后才应答 Controller，避免客户端向尚未就绪的端口建连。
+        let handle = match protocol {
+            "kcp" => {
+                let listener = KcpListener::new(addr, None).await?;
+                tokio::spawn(async move { server.run_kcp(listener).await })
             }
-        }
-    }
-
-    /// 切换协议
-    pub async fn switch_protocol(&self, new_protocol: &str) -> anyhow::Result<()> {
-        let current = self.current_protocol.read().await.clone();
-        if current == new_protocol {
-            info!("协议未变更 ({}), 无需切换", new_protocol);
-            return Ok(());
-        }
-
-        info!("切换隧道协议: {} -> {}", current, new_protocol);
-
-        // 停止后短暂等待端口释放
-        self.stop().await;
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-
-        self.start(new_protocol, None).await
+            "tcp" => {
+                let listener = TcpTunnelListener::new(addr).await?;
+                tokio::spawn(async move { server.run_tcp(listener).await })
+            }
+            "quic" => {
+                let endpoint = server.bind_quic(addr).await?;
+                quic = Some(endpoint.clone());
+                tokio::spawn(async move { server.run_quic(&endpoint).await })
+            }
+            _ => anyhow::bail!("无效的隧道协议"),
+        };
+        info!("{} 隧道已监听: {}", protocol, addr);
+        Ok(RunningTunnel {
+            protocol: protocol.into(),
+            port,
+            handle,
+            quic,
+        })
     }
 }

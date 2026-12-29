@@ -1,7 +1,6 @@
 use anyhow::Result;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -9,7 +8,7 @@ use tracing::{info, error, warn, debug};
 use crate::client::log_collector::LogCollector;
 
 // 从共享库导入隧道模块
-use common::{TunnelConnection, TunnelConnector, TunnelRecvStream, TunnelSendStream, TunnelStream};
+use common::{TunnelConnection, TunnelConnector, TunnelStream};
 use common::utils::create_configured_udp_socket;
 
 // Heartbeat configuration
@@ -24,18 +23,7 @@ pub async fn connect_once(
     log_collector: LogCollector,
 ) -> Result<()> {
     info!("连接节点: {}", server_addr);
-    connect_to_server(connector, server_addr, token, log_collector).await
-}
-
-async fn connect_to_server(
-    connector: Arc<dyn TunnelConnector>,
-    server_addr: SocketAddr,
-    token: &str,
-    log_collector: LogCollector,
-) -> Result<()> {
-    // Connect to server
     let conn = connector.connect(server_addr).await?;
-    let conn = Arc::new(conn);
 
     // Send token for authentication
     debug!("发送认证令牌");
@@ -45,104 +33,75 @@ async fn connect_to_server(
     uni_stream.write_all(&len.to_be_bytes()).await?;
     uni_stream.write_all(token_bytes).await?;
     uni_stream.finish().await?;
+    drop(uni_stream);
+    debug!("已向节点 {} 发送认证请求", server_addr);
 
-    info!("节点认证成功: {}", server_addr);
+    // 心跳和接收循环与隧道共用生命周期，配置变更取消连接时不会留下独立心跳任务。
+    tokio::select! {
+        result = heartbeat_loop(conn.as_ref()) => result,
+        result = accept_streams(conn.as_ref(), log_collector) => result,
+    }
+}
 
-    // Start application-level heartbeat task
-    let conn_heartbeat = conn.clone();
-    let heartbeat_failed = Arc::new(AtomicBool::new(false));
-    let heartbeat_failed_clone = heartbeat_failed.clone();
+async fn heartbeat_loop(conn: &dyn TunnelConnection) -> Result<()> {
+    const MAX_FAILURES: u32 = 3;
+    let mut interval = tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
+    let mut consecutive_failures = 0;
 
-    let mut heartbeat_handle = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
-        let mut consecutive_failures = 0u32;
-        const MAX_FAILURES: u32 = 3;
-
-        loop {
-            interval.tick().await;
-
-            // Check if connection is still valid
-            if conn_heartbeat.close_reason().is_some() {
-                warn!("检测到连接已关闭");
-                heartbeat_failed_clone.store(true, Ordering::SeqCst);
-                break;
-            }
-
-            // Send application-level heartbeat
-            match send_heartbeat(&conn_heartbeat).await {
-                Ok(_) => {
-                    consecutive_failures = 0;
-                    debug!("Heartbeat sent successfully");
-                }
-                Err(e) => {
-                    consecutive_failures += 1;
-                    warn!("心跳失败 ({}/{}): {}", consecutive_failures, MAX_FAILURES, e);
-
-                    if consecutive_failures >= MAX_FAILURES {
-                        error!("心跳连续失败 {} 次，连接已断开", MAX_FAILURES);
-                        heartbeat_failed_clone.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    // Loop to accept streams from server
     loop {
-        // Check if heartbeat failed
-        if heartbeat_failed.load(Ordering::SeqCst) {
-            error!("心跳检查失败，准备重连");
-            return Err(anyhow::anyhow!("心跳失败"));
+        interval.tick().await;
+        if let Some(reason) = conn.close_reason() {
+            return Err(anyhow::anyhow!("连接已关闭: {}", reason));
         }
 
-        tokio::select! {
-            // Monitor heartbeat task
-            _ = &mut heartbeat_handle => {
-                error!("心跳任务结束，准备重连");
-                return Err(anyhow::anyhow!("心跳任务结束"));
+        match send_heartbeat(conn).await {
+            Ok(()) => {
+                consecutive_failures = 0;
+                debug!("Heartbeat sent successfully");
             }
-            // Accept new streams
-            result = conn.accept_bi_stream() => {
-                match result {
-                    Ok(mut stream) => {
-                        let collector = log_collector.clone();
-
-                        tokio::spawn(async move {
-                            // Read message type (1 byte)
-                            let mut msg_type_buf = [0u8; 1];
-                            if stream.read_exact(&mut msg_type_buf).await.is_err() {
-                                return;
-                            }
-
-                            match msg_type_buf[0] {
-                                b'p' => {
-                                    // 'p' = proxy request
-                                    debug!("收到代理请求");
-                                    if let Err(e) = handle_proxy_stream(stream).await {
-                                        error!("代理流处理错误: {}", e);
-                                    }
-                                }
-                                b'l' => {
-                                    // 'l' = log request
-                                    debug!("收到日志请求");
-                                    if let Err(e) = handle_log_request(stream, collector).await {
-                                        error!("日志请求处理错误: {}", e);
-                                    }
-                                }
-                                _ => {
-                                    warn!("未知消息类型: {}", msg_type_buf[0]);
-                                }
-                            }
-                        });
-                    }
-                    Err(e) => {
-                        error!("接受流失败: {}", e);
-                        return Err(e);
-                    }
+            Err(e) => {
+                consecutive_failures += 1;
+                warn!("心跳失败 ({}/{}): {}", consecutive_failures, MAX_FAILURES, e);
+                if consecutive_failures >= MAX_FAILURES {
+                    return Err(anyhow::anyhow!("心跳连续失败 {} 次", MAX_FAILURES));
                 }
             }
         }
+    }
+}
+
+async fn accept_streams(conn: &dyn TunnelConnection, log_collector: LogCollector) -> Result<()> {
+    loop {
+        let mut stream = conn.accept_bi_stream().await?;
+        let collector = log_collector.clone();
+
+        tokio::spawn(async move {
+            // Read message type (1 byte)
+            let mut msg_type_buf = [0u8; 1];
+            if stream.read_exact(&mut msg_type_buf).await.is_err() {
+                return;
+            }
+
+            match msg_type_buf[0] {
+                b'p' => {
+                    // 'p' = proxy request
+                    debug!("收到代理请求");
+                    if let Err(e) = handle_proxy_stream(stream).await {
+                        error!("代理流处理错误: {}", e);
+                    }
+                }
+                b'l' => {
+                    // 'l' = log request
+                    debug!("收到日志请求");
+                    if let Err(e) = handle_log_request(stream, collector).await {
+                        error!("日志请求处理错误: {}", e);
+                    }
+                }
+                _ => {
+                    warn!("未知消息类型: {}", msg_type_buf[0]);
+                }
+            }
+        });
     }
 }
 
@@ -256,7 +215,7 @@ async fn handle_udp_proxy(
 
 /// Send application-level heartbeat
 /// Heartbeat protocol: client sends 'h' (heartbeat), server replies 'h'
-async fn send_heartbeat(conn: &Arc<Box<dyn TunnelConnection>>) -> Result<()> {
+async fn send_heartbeat(conn: &dyn TunnelConnection) -> Result<()> {
     // Open bidirectional stream for heartbeat
     let (mut send, mut recv) = tokio::time::timeout(
         Duration::from_secs(HEARTBEAT_TIMEOUT_SECS),
@@ -264,7 +223,7 @@ async fn send_heartbeat(conn: &Arc<Box<dyn TunnelConnection>>) -> Result<()> {
     ).await.map_err(|_| anyhow::anyhow!("Heartbeat open_bi timeout"))??;
 
     // Send heartbeat request 'h'
-    send.write_all(&[b'h']).await?;
+    send.write_all(b"h").await?;
     send.flush().await?;
 
     // Wait for server reply

@@ -27,7 +27,7 @@
 │         └─> 触发重连                                        │
 │                                                             │
 │  6. Client 断开旧连接                                        │
-│     └─> cancel_token.cancel()                              │
+│     └─> handle.abort()                                     │
 │                                                             │
 │  7. Client 使用新指纹建立新连接                              │
 │     └─> QuicConnector::new(Fingerprint(new_fingerprints))  │
@@ -92,7 +92,7 @@ pub async fn update_certificate(
 
 ```rust
 // 根据新的代理分组列表，调和连接状态
-pub async fn reconcile(&self, server_groups: Vec<ServerProxyGroup>)
+pub async fn reconcile(&mut self, server_groups: Vec<ServerProxyGroup>)
 ```
 
 - 检测 `cert_fingerprints` 是否变化
@@ -177,42 +177,23 @@ async fn auto_renew_expiring_certificates() {
 
 ### Client 重连触发条件
 
-1. **证书指纹变化**：`cert_fingerprints` 不同
-2. **连接任务终止**：`handle.is_finished()` 为 true
-3. **节点不再需要**：节点从配置中移除
+Client 每次收到代理分组时，按节点 ID 比较当前任务和新配置。以下任一变化会让该节点重新连接。
 
-### 重连流程
+- 隧道协议、地址或端口改变。
+- QUIC 使用的证书指纹集合改变。只调整指纹顺序不影响现有连接。
+- KCP 的实际参数改变。未指定的参数采用默认值。
+- 原连接任务已结束。
 
-```
-1. 检测到指纹变化
-   ↓
-2. 记录日志（旧指纹 → 新指纹）
-   ↓
-3. 取消旧连接（cancel_token.cancel()）
-   ↓
-4. 等待旧连接任务结束
-   ↓
-5. 创建新 QuicConnector（使用新指纹）
-   ↓
-6. 建立新 QUIC 连接
-   ↓
-7. 验证 Node 证书指纹
-   ↓
-8. 连接成功 ✅
-```
+仅修改代理列表时，Client 复用已有连接。节点从分组中移除时，Client 关闭对应的隧道。
 
-### 重连日志示例
+### 指纹更新流程
+
+Client 取消该节点的旧连接任务及其心跳或退避等待，等任务退出后，再用新指纹建立 QUIC 连接，验证节点证书。
 
 ```
-[INFO] 🔄 节点 #1 证书指纹已更新，触发重连以使用新证书
-[INFO]    旧指纹: ["sha256:abc123..."]
-[INFO]    新指纹: ["sha256:def456..."]
-[INFO] 🔌 断开节点 #1 的旧连接
-[INFO] 节点 #1 连接已取消
+[INFO] 节点 #1 证书指纹已更新，使用新指纹重连
+[INFO] 断开节点 #1 连接
 [INFO] 连接到节点 #1 (192.168.1.100:7000), 协议: Quic, 代理数: 3
-[INFO] 节点 #1 使用证书指纹验证（1 个指纹）
-[DEBUG] ✅ 证书指纹验证通过: sha256:def456...
-[INFO] 📡 新连接来自: 192.168.1.100:7000
 ```
 
 ## 安全考虑

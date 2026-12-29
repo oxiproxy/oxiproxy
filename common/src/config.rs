@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// 用于配置 KCP 隧道的各项参数，包括延迟模式、发送间隔、
 /// 快速重传和拥塞控制等。
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct KcpConfig {
     /// 是否启用 nodelay 模式
     /// - true: 低延迟模式，适合实时性要求高的场景

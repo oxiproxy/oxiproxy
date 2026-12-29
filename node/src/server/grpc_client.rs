@@ -150,6 +150,7 @@ impl AgentGrpcClient {
             payload: Some(AgentPayload::Register(oxiproxy::NodeRegisterRequest {
                 token: token.to_string(),
                 tunnel_protocol: tunnel_protocol.to_string(),
+                supports_tunnel_port_update: true,
                 version: env!("CARGO_PKG_VERSION").to_string(),
             })),
         };
@@ -237,6 +238,7 @@ impl AgentGrpcClient {
             payload: Some(AgentPayload::Register(oxiproxy::NodeRegisterRequest {
                 token: token.to_string(),
                 tunnel_protocol: tunnel_protocol.to_string(),
+                supports_tunnel_port_update: true,
                 version: env!("CARGO_PKG_VERSION").to_string(),
             })),
         };
@@ -396,6 +398,7 @@ impl AgentGrpcClient {
                     let _ = cmd_tx.send(ControllerCommand::UpdateProtocol {
                         request_id: cmd.request_id,
                         tunnel_protocol: cmd.tunnel_protocol,
+                        tunnel_port: cmd.tunnel_port,
                     }).await;
                 }
 
@@ -517,6 +520,7 @@ pub enum ControllerCommand {
     UpdateProtocol {
         request_id: String,
         tunnel_protocol: String,
+        tunnel_port: Option<u32>,
     },
     UpdateSpeedLimit {
         request_id: String,
@@ -545,16 +549,22 @@ pub async fn handle_controller_commands(
     while let Some(cmd) = cmd_rx.recv().await {
         // Keep direct mutations in stream order: the reconnect snapshot must
         // complete before a later create/update/delete can change its routes.
-        let direct = matches!(
+        // Process tunnel changes in order too, so a slow switch cannot overwrite a later update.
+        let ordered = matches!(
             &cmd,
             ControllerCommand::SyncDirectProxies { .. }
+                | ControllerCommand::UpdateProtocol { .. }
                 | ControllerCommand::StartProxy {
                     config: Some(_),
                     ..
                 }
         ) || matches!(&cmd, ControllerCommand::StopProxy { client_id, .. } if client_id.is_empty());
-        if direct {
+        if ordered {
             let (request_id, result) = match cmd {
+                ControllerCommand::UpdateProtocol { request_id, tunnel_protocol, tunnel_port } => (
+                    Some(request_id),
+                    tunnel_manager.configure(&tunnel_protocol, tunnel_port).await,
+                ),
                 ControllerCommand::SyncDirectProxies { configs } => {
                     (None, proxy_control.sync_direct_proxies(configs).await)
                 }
@@ -600,12 +610,11 @@ pub async fn handle_controller_commands(
         }
         let grpc = grpc_client.clone();
         let control = proxy_control.clone();
-        let tm = tunnel_manager.clone();
         let sl = speed_limiter.clone();
 
         tokio::spawn(async move {
             match cmd {
-                ControllerCommand::SyncDirectProxies { .. } => unreachable!(),
+                ControllerCommand::SyncDirectProxies { .. } | ControllerCommand::UpdateProtocol { .. } => unreachable!(),
                 ControllerCommand::StartProxy { request_id, client_id, proxy_id, .. } => {
                     let result = control.start_proxy(&client_id, proxy_id).await;
                     let ack = match result {
@@ -720,19 +729,6 @@ pub async fn handle_controller_commands(
                                 error: Some(e.to_string()),
                             })),
                         },
-                    };
-                    let _ = grpc.send_response(resp).await;
-                }
-
-                ControllerCommand::UpdateProtocol { request_id, tunnel_protocol } => {
-                    let result = tm.switch_protocol(&tunnel_protocol).await;
-                    let ack = match result {
-                        Ok(()) => oxiproxy::CommandAck { success: true, error: None },
-                        Err(e) => oxiproxy::CommandAck { success: false, error: Some(e.to_string()) },
-                    };
-                    let resp = oxiproxy::AgentServerResponse {
-                        request_id,
-                        result: Some(AgentResult::CommandAck(ack)),
                     };
                     let _ = grpc.send_response(resp).await;
                 }

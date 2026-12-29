@@ -168,6 +168,12 @@ impl QuicConnector {
     ///
     /// # Examples
     /// ```
+    /// use common::{CertVerificationMode, QuicConnector};
+    /// use std::collections::HashSet;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> anyhow::Result<()> {
+    /// # let _ = rustls::crypto::ring::default_provider().install_default();
     /// // 使用证书指纹验证（推荐）
     /// let fingerprints = HashSet::from([
     ///     "sha256:1234567890abcdef...".to_string()
@@ -176,6 +182,8 @@ impl QuicConnector {
     ///
     /// // 使用系统 CA（用于公网证书）
     /// let connector = QuicConnector::new(CertVerificationMode::SystemCA)?;
+    /// # Ok(())
+    /// # }
     /// ```
     pub fn new(verification_mode: CertVerificationMode) -> Result<Self> {
         // 创建传输配置
@@ -439,8 +447,16 @@ impl rustls::client::danger::ServerCertVerifier for SkipVerification {
 ///
 /// # Examples
 /// ```
-/// let fingerprint = calculate_cert_fingerprint_from_file("cert.pem")?;
+/// use common::tunnel::calculate_cert_fingerprint_from_file;
+/// # let file = tempfile::NamedTempFile::new()?;
+/// # let pem = b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
+/// # std::fs::write(file.path(), pem)?;
+/// let path = "cert.pem";
+/// # let path = file.path().to_str().unwrap();
+/// let fingerprint = calculate_cert_fingerprint_from_file(path)?;
 /// println!("证书指纹: {}", fingerprint);
+/// # assert_eq!(fingerprint, common::tunnel::calculate_cert_fingerprint_from_pem(pem)?);
+/// # Ok::<(), anyhow::Error>(())
 /// ```
 pub fn calculate_cert_fingerprint_from_file(cert_path: &str) -> Result<String> {
     let cert_pem = std::fs::read(cert_path)?;
