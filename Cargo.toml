@@ -56,6 +56,7 @@ base64 = "0.22"
 
 # QUIC / KCP
 quinn = { version = "0.11", features = ["rustls", "ring"] }
+quinn-proto = { version = "0.11", default-features = false }
 tokio_kcp = "0.9.8"
 yamux = "0.13"
 

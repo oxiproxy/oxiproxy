@@ -6,6 +6,8 @@
 mod traits;
 mod protocol;
 mod quic;
+mod quic_transport;
+mod quic_congestion;
 mod kcp;
 mod tcp;
 

@@ -8,18 +8,15 @@
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
-use quinn::{
-    ClientConfig, Endpoint, ServerConfig, TransportConfig, VarInt,
-    crypto::rustls::QuicClientConfig,
-};
+use quinn::{crypto::rustls::QuicClientConfig, ClientConfig, Endpoint, ServerConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use sha2::{Sha256, Digest};
 
+use super::quic_transport;
 use super::traits::{TunnelConnection, TunnelConnector, TunnelListener, TunnelRecvStream, TunnelSendStream, TunnelStream};
 
 /// QUIC 发送流包装器
@@ -140,6 +137,26 @@ impl TunnelConnection for QuicConnection {
     fn close_reason(&self) -> Option<String> {
         self.inner.close_reason().map(|r| r.to_string())
     }
+
+    fn log_transport_stats(&self) {
+        log_quic_stats(&self.inner);
+    }
+}
+
+/// 只在显式启用诊断时读取 Quinn 计数器，不创建持有连接的后台任务。
+pub fn log_quic_stats(conn: &quinn::Connection) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var("OXIPROXY_QUIC_STATS").as_deref() == Ok("1")) {
+        return;
+    }
+    let stats = conn.stats();
+    let path = stats.path;
+    tracing::info!(
+        "QUIC {} rtt={:.1}ms cwnd={} mtu={} sent={} lost={} lost_bytes={} congestion={} black_holes={} tx_bytes={} rx_bytes={}",
+        conn.remote_address(), path.rtt.as_secs_f64() * 1000.0, path.cwnd, path.current_mtu,
+        path.sent_packets, path.lost_packets, path.lost_bytes, path.congestion_events,
+        path.black_holes_detected, stats.udp_tx.bytes, stats.udp_rx.bytes,
+    );
 }
 
 /// 证书验证模式
@@ -186,12 +203,6 @@ impl QuicConnector {
     /// # }
     /// ```
     pub fn new(verification_mode: CertVerificationMode) -> Result<Self> {
-        // 创建传输配置
-        let mut transport_config = TransportConfig::default();
-        transport_config.max_concurrent_uni_streams(0u32.into());
-        transport_config.keep_alive_interval(Some(Duration::from_secs(5)));
-        transport_config.max_idle_timeout(Some(Duration::from_secs(60).try_into()?));
-
         // 根据验证模式创建客户端配置
         let crypto = match verification_mode {
             CertVerificationMode::SkipVerification => {
@@ -219,10 +230,10 @@ impl QuicConnector {
         };
 
         let mut client_config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(crypto)?));
-        client_config.transport_config(Arc::new(transport_config));
+        client_config.transport_config(Arc::new(quic_transport::transport(0, 5, 60)?));
 
         // 创建 QUIC 端点
-        let mut endpoint = Endpoint::client("0.0.0.0:0".parse()?)?;
+        let mut endpoint = quic_transport::endpoint("0.0.0.0:0".parse()?, None)?;
         endpoint.set_default_client_config(client_config);
 
         Ok(Self { endpoint })
@@ -268,20 +279,16 @@ impl QuicListener {
         max_streams: u32,
         keep_alive_interval: u64,
     ) -> Result<Self> {
-        let mut transport_config = TransportConfig::default();
-        transport_config.max_concurrent_uni_streams(VarInt::from_u32(max_streams));
-        transport_config.keep_alive_interval(Some(Duration::from_secs(keep_alive_interval)));
-        transport_config.max_idle_timeout(Some(Duration::from_secs(idle_timeout).try_into()?));
-
-        let mut server_config = ServerConfig::with_single_cert(
-            vec![cert],
-            key,
-        )?;
-        server_config.transport_config(Arc::new(transport_config));
-
-        let endpoint = Endpoint::server(server_config, bind_addr)?;
-
+        let transport = quic_transport::transport(max_streams, keep_alive_interval, idle_timeout)?;
+        let mut server = ServerConfig::with_single_cert(vec![cert], key)?;
+        server.transport_config(Arc::new(transport));
+        let endpoint = quic_transport::endpoint(bind_addr, Some(server))?;
         Ok(Self { endpoint })
+    }
+
+    /// 交给节点管理生命周期，以便切换协议时一次关闭端点上的所有连接。
+    pub fn into_endpoint(self) -> Endpoint {
+        self.endpoint
     }
 }
 

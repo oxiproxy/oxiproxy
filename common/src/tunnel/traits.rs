@@ -108,6 +108,9 @@ pub trait TunnelConnection: Send + Sync {
     /// * `Some(reason)` - 连接已关闭，附带关闭原因
     /// * `None` - 连接仍然活跃
     fn close_reason(&self) -> Option<String>;
+
+    /// 在现有心跳周期内采集可选的传输诊断信息。
+    fn log_transport_stats(&self) {}
 }
 
 /// 客户端连接器接口

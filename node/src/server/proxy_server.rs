@@ -1,5 +1,5 @@
 use anyhow::Result;
-use quinn::{Endpoint, ServerConfig, TransportConfig, VarInt};
+use quinn::Endpoint;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls_pemfile;
 use std::collections::HashMap;
@@ -19,7 +19,7 @@ use crate::server::config_manager::ConfigManager;
 // 从共享库导入隧道模块
 use common::{
     TunnelConnection, TunnelSendStream, TunnelRecvStream, TunnelStream,
-    TunnelListener, KcpListener, TcpTunnelListener, QuicSendStream, QuicRecvStream
+    TunnelListener, KcpListener, TcpTunnelListener, QuicListener, QuicSendStream, QuicRecvStream
 };
 use common::utils::create_configured_udp_socket;
 
@@ -473,23 +473,12 @@ impl ProxyServer {
         let max_streams = self.config_manager.get_number("max_concurrent_streams", 100).await as u32;
         let keep_alive_interval = self.config_manager.get_number("keep_alive_interval", 5).await as u64;
 
-        let mut transport_config = TransportConfig::default();
-        transport_config.max_concurrent_uni_streams(VarInt::from_u32(max_streams));
-        // 服务器也发送心跳，确保连接稳定
-        transport_config.keep_alive_interval(Some(Duration::from_secs(keep_alive_interval)));
-        transport_config.max_idle_timeout(Some(Duration::from_secs(idle_timeout).try_into()?));
-
-        // 读取当前证书
         let cert = self.cert.read().await.clone();
         let key = self.key.read().await.clone_key();
-
-        let mut server_config = ServerConfig::with_single_cert(
-            vec![cert],
-            key,
-        )?;
-        server_config.transport_config(Arc::new(transport_config));
-
-        let endpoint = Endpoint::server(server_config, bind_addr)?;
+        let endpoint = QuicListener::new(
+            bind_addr, cert, key, idle_timeout, max_streams, keep_alive_interval,
+        )?
+        .into_endpoint();
 
         info!("🚀 QUIC服务器启动成功!");
         info!("📡 监听地址: {}", bind_addr);
@@ -716,6 +705,7 @@ async fn handle_client_auth(
             // 检查连接是否仍然有效
             // 不能在两次检查之间持有已关闭的连接，否则会阻止隧道端口被复用。
             let Some(conn_health_check) = health_connection.upgrade() else { break };
+            common::tunnel::log_quic_stats(&conn_health_check);
             if conn_health_check.close_reason().is_some() {
                 warn!("⚠️  检测到客户端连接已关闭: {}", client_name_health);
 

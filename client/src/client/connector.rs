@@ -54,6 +54,7 @@ async fn heartbeat_loop(conn: &dyn TunnelConnection) -> Result<()> {
             return Err(anyhow::anyhow!("连接已关闭: {}", reason));
         }
 
+        conn.log_transport_stats();
         match send_heartbeat(conn).await {
             Ok(()) => {
                 consecutive_failures = 0;

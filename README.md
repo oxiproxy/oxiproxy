@@ -469,6 +469,21 @@ sudo firewall-cmd --reload
 | `DATABASE_URL` | SQLite 数据库路径 | `data/oxiproxy.db` |
 | `RUST_LOG` | 日志级别 | `info` |
 
+### QUIC 传输设置
+
+升级 Client 和 Node 后，新建的 QUIC 隧道默认使用 `auto`。从内网下载文件时主要由 Client 发送，向内网上传时主要由 Node 发送。两端可分别设置环境变量，重启对应进程后生效。此优化不需要更新 Controller 或修改数据库。
+
+| 环境变量 | 默认值 | 作用 |
+|---|---|---|
+| `OXIPROXY_QUIC_CC` | `auto` | 选择本端的拥塞控制策略，可设为 `auto`、`cubic` 或 `bbr`。无效值会记录警告并使用 `cubic`。 |
+| `OXIPROXY_QUIC_STATS` | 关闭 | 设为 `1` 后，在现有的心跳或健康检查周期内记录 INFO 级别的连接统计。 |
+
+`auto` 以 CUBIC 启动，同时采集 BBR 的带宽估计。发生丢包或收到显式拥塞通知后，取两个拥塞窗口的较小值。零星丢包由 BBR 处理，密集丢包会同时收紧 CUBIC 上限。往返延迟明显增加时会放慢窗口增长，减少排队。Quinn 的 BBR 实现仍为实验性功能。若某条线路表现不佳，可用 `cubic` 单独对照原有的拥塞控制算法，或用 `bbr` 测试不带 CUBIC 上限的效果。
+
+单流接收窗口为 8 MiB，每条连接的收发窗口上限各为 32 MiB。窗口按需使用，高并发时需留意内存占用。UDP 套接字会尝试将收发缓冲区分别增大到 4 MiB，实际值由操作系统决定。以上设置不会修改内核参数，也不会取消节点的总带宽限制。
+
+排查下载停顿时，查看发送端同一连接的相邻两条统计日志。`rtt` 是当前往返延迟，`cwnd` 和 `mtu` 以字节计。比较 `sent`、`lost`、`lost_bytes`、`congestion`、`black_holes` 的增量，可以判断是否出现集中丢包、拥塞或路径 MTU 问题。`tx_bytes` 和 `rx_bytes` 统计 UDP 传输量，包含协议开销和重传数据。重连后计数重新开始。
+
 ### Node 命令行参数
 
 Node 使用子命令模式：`node <子命令> [参数]`
@@ -780,6 +795,13 @@ cargo test                                             # 运行测试
 cargo fmt                                              # 格式化代码
 cargo clippy --all-targets --all-features -- -D warnings  # 静态分析
 cd dashboard && bun run lint                           # 前端检查
+```
+
+构建 Dashboard 和三个 Rust 程序后，在仓库根目录运行 QUIC 端到端测试。脚本会启动临时实例，校验下载、上传和三个并发流的内容，输出吞吐量和下载时相邻两次读取的最大间隔。可用 `--tunnel-port` 固定隧道 UDP 端口，方便在独立测试网络中模拟延迟与丢包。
+
+```bash
+python3 tests/quic_transfer_e2e.py --bin-dir target/release --mib 16
+OXIPROXY_QUIC_CC=cubic python3 tests/quic_transfer_e2e.py --bin-dir target/release --mib 16
 ```
 
 </details>

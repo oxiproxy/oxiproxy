@@ -25,7 +25,7 @@ def free_ports(count):
 
 
 @contextmanager
-def stack():
+def stack(*, bin_dir=ROOT / "target/debug", tunnel_protocol="tcp", tunnel_port=None):
     with ExitStack() as cleanup:
         work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=ROOT / "target")))
         web, grpc, tunnel = free_ports(3)
@@ -36,7 +36,7 @@ def stack():
             # Keep tests in the foreground even on hosts with installed systemd services.
             if sys.platform == "linux" and binary in ("node", "client"):
                 args = (*args, "--service-name", f"oxiproxy-test-{binary}-{os.getpid()}")
-            process = subprocess.Popen([ROOT / "target/debug" / binary, "start", *args],
+            process = subprocess.Popen([bin_dir / binary, "start", *args],
                                        cwd=work, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
             cleanup.callback(stop, process)
 
@@ -58,10 +58,10 @@ def stack():
         owner = api("POST", "/auth/login", credentials)["token"]
         client = api("POST", "/clients", {"name": "test-client"}, owner)
         node = api("POST", "/nodes", {"name": "test-node", "url": "http://127.0.0.1",
-                   "tunnelAddr": "127.0.0.1", "tunnelPort": tunnel, "tunnelProtocol": "tcp",
+                   "tunnelAddr": "127.0.0.1", "tunnelPort": tunnel_port or tunnel, "tunnelProtocol": tunnel_protocol,
                    "nodeType": "shared", "maxProxyCount": 3}, admin)
         url = f"http://127.0.0.1:{grpc}"
-        spawn("node", "--controller-url", url, "--token", node["secret"], "--protocol", "tcp")
+        spawn("node", "--controller-url", url, "--token", node["secret"], "--protocol", tunnel_protocol)
         wait_until(lambda: api("GET", "/nodes", token=owner)[0]["isOnline"])
         spawn("client", "--controller-url", url, "--token", client["token"])
         wait_until(lambda: api("GET", "/clients", token=owner)[0]["is_online"])
