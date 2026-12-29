@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
-import { userSubscriptionService } from '../lib/services';
-import type { UserSubscription } from '../lib/types';
-import { formatDate } from '../lib/utils';
-import { useToast } from '../contexts/ToastContext';
+import { useCallback } from 'react';
+import { CreditCard, RefreshCw } from 'lucide-react';
+import { userSubscriptionService } from '@/lib/services';
+import { formatDate, parseTimestamp } from '@/lib/utils';
+import { useResource } from '@/hooks/useResource';
+import { PageHeader } from '@/components/PageHeader';
+import { SubscriptionStatus, TrafficProgress } from '@/components/SubscriptionStatus';
+import { Button } from '@/components/ui/button';
 import { useAuth } from '../contexts/AuthContext';
 import { TableSkeleton } from '../components/Skeleton';
 import {
@@ -16,67 +19,21 @@ import {
 } from '../components/ui/table';
 
 export default function MySubscription() {
-  const { showToast } = useToast();
   const { user } = useAuth();
-  const [subscriptions, setSubscriptions] = useState<UserSubscription[]>([]);
-  const [activeSubscription, setActiveSubscription] = useState<UserSubscription | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    if (user?.id) {
-      loadSubscriptions();
-    }
+  const request = useCallback(async () => {
+    const [history, active] = await Promise.all([
+      userSubscriptionService.getUserSubscriptions(user!.id),
+      userSubscriptionService.getUserActiveSubscription(user!.id),
+    ]);
+    return {
+      success: history.success && active.success,
+      message: history.success ? active.message : history.message,
+      data: { history: history.data ?? [], active: active.data },
+    };
   }, [user]);
-
-  const loadSubscriptions = async () => {
-    if (!user?.id) return;
-
-    try {
-      setLoading(true);
-      const [subsResponse, activeResponse] = await Promise.all([
-        userSubscriptionService.getUserSubscriptions(user.id),
-        userSubscriptionService.getUserActiveSubscription(user.id),
-      ]);
-
-      if (subsResponse.success && subsResponse.data) {
-        setSubscriptions(subsResponse.data);
-      }
-      if (activeResponse.success && activeResponse.data) {
-        setActiveSubscription(activeResponse.data);
-      }
-    } catch (error) {
-      console.error('加载订阅信息失败:', error);
-      showToast('加载失败', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const getStatusBadge = (subscription: UserSubscription) => {
-    if (subscription.isExpired) {
-      return <span className="px-3 py-1 text-sm font-semibold rounded-full" style={{ background: 'hsl(0 84.2% 60.2% / 0.15)', color: 'hsl(0 84.2% 60.2%)' }}>已过期</span>;
-    }
-    if (!subscription.isActive) {
-      return <span className="px-3 py-1 text-sm font-semibold rounded-full bg-muted text-foreground">已停用</span>;
-    }
-    return <span className="px-3 py-1 text-sm font-semibold rounded-full" style={{ background: 'hsl(142 71% 45% / 0.15)', color: 'hsl(142 71% 45%)' }}>激活中</span>;
-  };
-
-  const getTrafficProgress = (used: number, total: number) => {
-    const percentage = (used / total) * 100;
-    let bgColor = 'hsl(142 71% 45%)';
-    if (percentage >= 90) {
-      bgColor = 'hsl(0 84.2% 60.2%)';
-    } else if (percentage >= 70) {
-      bgColor = 'hsl(38 92% 50%)';
-    }
-    return (
-      <div className="w-full bg-muted rounded-full h-3">
-        <div className="h-3 rounded-full transition-all duration-300" style={{ width: `${Math.min(percentage, 100)}%`, background: bgColor }}></div>
-      </div>
-    );
-  };
-
+  const { data, loading, error, reload } = useResource(request);
+  const subscriptions = data?.history ?? [];
+  const activeSubscription = data?.active;
   const formatTraffic = (gb: number) => {
     if (gb >= 1024) {
       return `${(gb / 1024).toFixed(2)} TB`;
@@ -85,7 +42,7 @@ export default function MySubscription() {
   };
 
   const getDaysRemaining = (endDate: string) => {
-    const end = new Date(endDate);
+    const end = parseTimestamp(endDate);
     const now = new Date();
     const diff = end.getTime() - now.getTime();
     const days = Math.ceil(diff / (1000 * 60 * 60 * 24));
@@ -93,21 +50,18 @@ export default function MySubscription() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-2xl font-bold text-foreground">我的订阅</h1>
-      </div>
-
-      {loading ? (
-        <TableSkeleton />
-      ) : (
+    <div className="space-y-5">
+      <PageHeader title="我的订阅" description="查看当前套餐、剩余流量和订阅历史">
+        <Button variant="outline" className="bg-card" onClick={reload} disabled={loading}><RefreshCw className="size-4" />刷新</Button>
+      </PageHeader>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {loading && !data ? <TableSkeleton /> : data && (
         <>
-          {/* 当前激活的订阅 */}
           {activeSubscription && (
-            <div className="bg-muted rounded-2xl shadow-sm p-6 border border-border">
+            <div className="bg-card rounded-xl shadow-xs p-5 [overflow-wrap:anywhere] border border-border">
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xl font-bold text-foreground">当前订阅</h2>
-                {getStatusBadge(activeSubscription)}
+                <h2 className="text-base font-semibold text-foreground">当前订阅</h2>
+                <SubscriptionStatus value={activeSubscription} />
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -122,7 +76,7 @@ export default function MySubscription() {
                     <p className="text-base text-foreground">
                       {formatDate(activeSubscription.startDate)} 至 {formatDate(activeSubscription.endDate)}
                     </p>
-                    <p className="text-sm font-medium mt-1" style={{ color: 'hsl(217 91% 60%)' }}>
+                    <p className="text-sm font-medium mt-1 text-primary">
                       剩余 {getDaysRemaining(activeSubscription.endDate)} 天
                     </p>
                   </div>
@@ -132,16 +86,16 @@ export default function MySubscription() {
                   <div>
                     <p className="text-sm text-muted-foreground mb-2">流量使用情况</p>
                     <div className="space-y-2">
-                      <div className="flex justify-between text-sm">
+                      <div className="flex flex-wrap gap-2 justify-between text-sm">
                         <span className="text-foreground">已使用</span>
                         <span className="font-semibold text-foreground">
                           {formatTraffic(activeSubscription.trafficUsedGb)} / {formatTraffic(activeSubscription.trafficQuotaGb)}
                         </span>
                       </div>
-                      {getTrafficProgress(activeSubscription.trafficUsedGb, activeSubscription.trafficQuotaGb)}
-                      <div className="flex justify-between text-sm">
+                      <TrafficProgress value={activeSubscription} />
+                      <div className="flex flex-wrap gap-2 justify-between text-sm">
                         <span className="text-foreground">剩余流量</span>
-                        <span className="font-semibold" style={{ color: 'hsl(142 71% 45%)' }}>
+                        <span className="font-semibold text-emerald-700">
                           {formatTraffic(activeSubscription.trafficRemainingGb)}
                         </span>
                       </div>
@@ -160,49 +114,41 @@ export default function MySubscription() {
 
             {subscriptions.length === 0 ? (
               <div className="p-8 text-center text-muted-foreground">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-16 h-16 mx-auto mb-4 text-muted-foreground">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
-                </svg>
+                <CreditCard className="mx-auto mb-4 size-8" />
                 <p className="text-lg font-medium">暂无订阅记录</p>
                 <p className="text-sm mt-2">请联系管理员为您分配订阅套餐</p>
               </div>
             ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>套餐名称</TableHead>
-                  <TableHead>有效期</TableHead>
-                  <TableHead>流量配额</TableHead>
-                  <TableHead>已使用</TableHead>
-                  <TableHead>状态</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {subscriptions.map((sub) => (
-                  <TableRow key={sub.id}>
-                    <TableCell className="whitespace-nowrap">
-                      <div className="text-sm font-medium text-foreground">{sub.subscriptionName}</div>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <div className="text-sm text-foreground">{formatDate(sub.startDate)}</div>
-                      <div className="text-sm text-muted-foreground">至 {formatDate(sub.endDate)}</div>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-sm text-foreground">
-                      {formatTraffic(sub.trafficQuotaGb)}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <div className="text-sm text-foreground">{formatTraffic(sub.trafficUsedGb)}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {((sub.trafficUsedGb / sub.trafficQuotaGb) * 100).toFixed(1)}%
-                      </div>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {getStatusBadge(sub)}
-                    </TableCell>
+              <Table className="resource-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>套餐名称</TableHead>
+                    <TableHead>有效期</TableHead>
+                    <TableHead>流量配额</TableHead>
+                    <TableHead>已使用</TableHead>
+                    <TableHead>状态</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {subscriptions.map((sub) => (
+                    <TableRow key={sub.id}>
+                      <TableCell className="font-semibold">{sub.subscriptionName}</TableCell>
+                      <TableCell data-label="有效期">
+                        <p>{formatDate(sub.startDate)}</p>
+                        <p className="mt-1 text-muted-foreground">至 {formatDate(sub.endDate)}</p>
+                      </TableCell>
+                      <TableCell data-label="流量配额">{formatTraffic(sub.trafficQuotaGb)}</TableCell>
+                      <TableCell data-label="已使用">
+                        {formatTraffic(sub.trafficUsedGb)}
+                        {sub.trafficQuotaGb > 0 && <p className="mt-1 text-xs text-muted-foreground">
+                          {(sub.trafficUsedGb / sub.trafficQuotaGb * 100).toFixed(1)}%
+                        </p>}
+                      </TableCell>
+                      <TableCell data-label="状态"><SubscriptionStatus value={sub} /></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             )}
           </TableContainer>
         </>

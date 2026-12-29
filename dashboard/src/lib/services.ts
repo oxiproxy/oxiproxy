@@ -16,6 +16,7 @@ import type {
   UserSubscription,
   LatestVersionInfo,
   BatchUpdateResult,
+  ConfigItem,
 } from './types';
 
 // ============ 认证服务 ============
@@ -48,8 +49,8 @@ export const userService = {
     password?: string;
     is_admin?: boolean;
     traffic_quota_gb?: number | null;
-  }): Promise<ApiResponse<any>> {
-    const response = await api.post<ApiResponse<any>>('/users', data);
+  }): Promise<ApiResponse<unknown>> {
+    const response = await api.post<ApiResponse<unknown>>('/users', data);
     return response.data;
   },
 
@@ -69,8 +70,8 @@ export const userService = {
       max_node_count?: number | null;
       max_client_count?: number | null;
     }
-  ): Promise<ApiResponse<any>> {
-    const response = await api.put<ApiResponse<any>>(`/users/${id}`, data);
+  ): Promise<ApiResponse<unknown>> {
+    const response = await api.put<ApiResponse<unknown>>(`/users/${id}`, data);
     return response.data;
   },
 
@@ -108,6 +109,12 @@ export const userService = {
 };
 
 // ============ 客户端服务 ============
+type UpdateResult = { success: boolean; error?: string; newVersion?: string };
+type RestartResult = { message: string };
+type BatchResult = { results: BatchUpdateResult[] };
+type ConnectionTest = { online: boolean; node_name: string };
+type NodeStatus = { connected_clients: number; active_proxy_count: number };
+
 export const clientService = {
   async getClients(): Promise<ApiResponse<Client[]>> {
     const response = await api.get<ApiResponse<Client[]>>('/clients');
@@ -129,8 +136,8 @@ export const clientService = {
     return response.data;
   },
 
-  async getClientLogs(id: number): Promise<ApiResponse<LogEntry[]>> {
-    const response = await api.get<ApiResponse<LogEntry[]>>(`/clients/${id}/logs`);
+  async getClientLogs(id: number, signal?: AbortSignal): Promise<ApiResponse<LogEntry[]>> {
+    const response = await api.get<ApiResponse<LogEntry[]>>(`/clients/${id}/logs`, { signal });
     return response.data;
   },
 
@@ -161,18 +168,18 @@ export const clientService = {
     return response.data;
   },
 
-  async triggerUpdate(id: number): Promise<ApiResponse<{ success: boolean; error?: string; newVersion?: string }>> {
-    const response = await api.post<ApiResponse<any>>(`/clients/${id}/update`);
+  async triggerUpdate(id: number): Promise<ApiResponse<UpdateResult>> {
+    const response = await api.post<ApiResponse<UpdateResult>>(`/clients/${id}/update`);
     return response.data;
   },
 
-  async triggerRestart(id: number): Promise<ApiResponse<{ message: string }>> {
-    const response = await api.post<ApiResponse<any>>(`/clients/${id}/restart`);
+  async triggerRestart(id: number): Promise<ApiResponse<RestartResult>> {
+    const response = await api.post<ApiResponse<RestartResult>>(`/clients/${id}/restart`);
     return response.data;
   },
 
-  async batchUpdate(): Promise<ApiResponse<{ results: BatchUpdateResult[] }>> {
-    const response = await api.post<ApiResponse<any>>('/clients/batch-update');
+  async batchUpdate(): Promise<ApiResponse<BatchResult>> {
+    const response = await api.post<ApiResponse<BatchResult>>('/clients/batch-update');
     return response.data;
   },
 };
@@ -227,7 +234,7 @@ export const proxyService = {
       localIP?: string;
       localPort?: number;
       domain?: string;
-    upstreamUrl?: string;
+      upstreamUrl?: string;
       remotePort?: number;
       enabled?: boolean;
     }
@@ -310,17 +317,17 @@ export const dashboardService = {
 
 // ============ 系统配置服务 ============
 export const systemService = {
-  async getConfigs(): Promise<ApiResponse<{ configs: Array<{ id: number; key: string; value: number | string | boolean; description: string; valueType: 'number' | 'string' | 'boolean' }> }>> {
+  async getConfigs(): Promise<ApiResponse<{ configs: ConfigItem[] }>> {
     const response = await api.get('/system/configs');
     return response.data;
   },
 
-  async batchUpdateConfigs(configs: Array<{ key: string; value: any }>): Promise<ApiResponse<any>> {
+  async batchUpdateConfigs(configs: Pick<ConfigItem, 'key' | 'value'>[]): Promise<ApiResponse<{ configs: ConfigItem[] }>> {
     const response = await api.post('/system/configs/batch', { configs });
     return response.data;
   },
 
-  async restart(): Promise<ApiResponse<{ message: string }>> {
+  async restart(): Promise<ApiResponse<RestartResult>> {
     const response = await api.post('/system/restart');
     return response.data;
   },
@@ -332,14 +339,13 @@ export const systemService = {
 
   async getGrpcTlsStatus(): Promise<{ enabled: boolean; domain: string }> {
     const response = await api.get('/system/configs');
-    const data = response.data as ApiResponse<{ configs: Array<{ key: string; value: any }> }>;
+    const data = response.data as ApiResponse<{ configs: Array<{ key: string; value: string | number | boolean }> }>;
     let enabled = false;
     let domain = '';
-    if (data.success && data.data?.configs) {
-      for (const c of data.data.configs) {
-        if (c.key === 'grpc_tls_enabled') enabled = c.value === true || c.value === 'true';
-        if (c.key === 'grpc_domain') domain = String(c.value || '');
-      }
+    if (!data.success || !data.data?.configs) throw new Error('读取配置失败');
+    for (const c of data.data.configs) {
+      if (c.key === 'grpc_tls_enabled') enabled = c.value === true || c.value === 'true';
+      if (c.key === 'grpc_domain') domain = String(c.value || '');
     }
     return { enabled, domain };
   },
@@ -407,33 +413,33 @@ export const nodeService = {
     return response.data;
   },
 
-  async testConnection(id: number): Promise<ApiResponse<any>> {
-    const response = await api.post<ApiResponse<any>>(`/nodes/${id}/test`);
+  async testConnection(id: number): Promise<ApiResponse<ConnectionTest>> {
+    const response = await api.post<ApiResponse<ConnectionTest>>(`/nodes/${id}/test`);
     return response.data;
   },
 
-  async getNodeStatus(id: number): Promise<ApiResponse<any>> {
-    const response = await api.get<ApiResponse<any>>(`/nodes/${id}/status`);
+  async getNodeStatus(id: number): Promise<ApiResponse<NodeStatus>> {
+    const response = await api.get<ApiResponse<NodeStatus>>(`/nodes/${id}/status`);
     return response.data;
   },
 
-  async getNodeLogs(id: number, lines: number = 100): Promise<ApiResponse<{ node_id: number; node_name: string; logs: LogEntry[] }>> {
-    const response = await api.get<ApiResponse<{ node_id: number; node_name: string; logs: LogEntry[] }>>(`/nodes/${id}/logs?lines=${lines}`);
+  async getNodeLogs(id: number, lines = 100, signal?: AbortSignal): Promise<ApiResponse<{ node_id: number; node_name: string; logs: LogEntry[] }>> {
+    const response = await api.get<ApiResponse<{ node_id: number; node_name: string; logs: LogEntry[] }>>(`/nodes/${id}/logs?lines=${lines}`, { signal });
     return response.data;
   },
 
-  async triggerUpdate(id: number): Promise<ApiResponse<{ success: boolean; error?: string; newVersion?: string }>> {
-    const response = await api.post<ApiResponse<any>>(`/nodes/${id}/update`);
+  async triggerUpdate(id: number): Promise<ApiResponse<UpdateResult>> {
+    const response = await api.post<ApiResponse<UpdateResult>>(`/nodes/${id}/update`);
     return response.data;
   },
 
-  async triggerRestart(id: number): Promise<ApiResponse<{ message: string }>> {
-    const response = await api.post<ApiResponse<any>>(`/nodes/${id}/restart`);
+  async triggerRestart(id: number): Promise<ApiResponse<RestartResult>> {
+    const response = await api.post<ApiResponse<RestartResult>>(`/nodes/${id}/restart`);
     return response.data;
   },
 
-  async batchUpdate(): Promise<ApiResponse<{ results: BatchUpdateResult[] }>> {
-    const response = await api.post<ApiResponse<any>>('/nodes/batch-update');
+  async batchUpdate(): Promise<ApiResponse<BatchResult>> {
+    const response = await api.post<ApiResponse<BatchResult>>('/nodes/batch-update');
     return response.data;
   },
 };

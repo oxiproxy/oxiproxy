@@ -1,12 +1,7 @@
-import { createContext, useContext, useCallback } from 'react';
+import { useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { Toaster, toast } from 'sonner';
-
-interface ToastContextType {
-  showToast: (message: string, type: 'success' | 'error') => void;
-}
-
-const ToastContext = createContext<ToastContextType | undefined>(undefined);
+import { ToastContext } from './ToastContext';
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const showToast = useCallback((message: string, type: 'success' | 'error') => {
@@ -23,12 +18,4 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <Toaster position="bottom-right" closeButton richColors theme="system" />
     </ToastContext.Provider>
   );
-}
-
-export function useToast() {
-  const context = useContext(ToastContext);
-  if (context === undefined) {
-    throw new Error('useToast must be used within a ToastProvider');
-  }
-  return context;
 }

@@ -84,12 +84,12 @@ export default function Login() {
 
   return (
     <AuthShell
-      title="欢迎回来"
-      description="请登录您的账户以继续"
+      title="登录控制台"
+      description="管理客户端、代理和节点连接"
       footer={
         <>
           {registerEnabled && <p className="text-sm text-muted-foreground">没有账号？ <Link to="/register" className="font-medium text-primary underline-offset-4 hover:underline">立即注册</Link></p>}
-          <p className="text-xs text-muted-foreground">使用管理员分配的账户登录控制台</p>
+          {!registerEnabled && <p className="text-[13px] text-muted-foreground">请使用管理员分配的账号登录</p>}
         </>
       }
     >

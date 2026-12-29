@@ -9,7 +9,7 @@ const TableContainer = React.forwardRef<
   <div
     ref={ref}
     className={cn(
-      "rounded-2xl border bg-card text-card-foreground shadow-[0_2px_8px_rgb(15_23_42/0.03)] overflow-hidden",
+      "rounded-xl border bg-card text-card-foreground shadow-[0_2px_8px_rgb(15_23_42/0.03)] overflow-hidden",
       className
     )}
     {...props}
@@ -21,7 +21,7 @@ const Table = React.forwardRef<
   HTMLTableElement,
   React.HTMLAttributes<HTMLTableElement>
 >(({ className, ...props }, ref) => (
-  <div className="overflow-x-auto">
+  <div className="table-scroll overflow-x-auto">
     <table
       ref={ref}
       className={cn("min-w-full caption-bottom text-sm", className)}
@@ -88,7 +88,7 @@ const TableHead = React.forwardRef<
   <th
     ref={ref}
     className={cn(
-      "h-11 px-4 text-xs text-left align-middle font-medium text-muted-foreground [&:has([role=checkbox])]:pr-0",
+      "h-11 whitespace-nowrap px-3 text-[13px] text-left align-middle font-medium text-muted-foreground [&:has([role=checkbox])]:pr-0",
       className
     )}
     {...props}
@@ -102,7 +102,7 @@ const TableCell = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <td
     ref={ref}
-    className={cn("p-4 align-middle [&:has([role=checkbox])]:pr-0", className)}
+    className={cn("px-3 py-4 align-middle [&:has([role=checkbox])]:pr-0", className)}
     {...props}
   />
 ))

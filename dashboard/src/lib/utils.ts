@@ -15,9 +15,25 @@ export function formatBytes(bytes: number | undefined | null): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 }
 
+// Controller stores naive UTC dates. Preserve explicit offsets in RFC 3339 logs.
+export function parseTimestamp(value: string) {
+  const utc = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(value);
+  return new Date(utc ? value.replace(' ', 'T') + 'Z' : value);
+}
+
+export function formatLogTime(value: string): string {
+  const date = parseTimestamp(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+  const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join(':');
+  return day + ' ' + time + '.' + String(date.getMilliseconds()).padStart(3, '0');
+}
+
 // 格式化日期
 export function formatDate(dateString: string): string {
-  const date = new Date(dateString);
+  const date = parseTimestamp(dateString);
+  if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleString('zh-CN', {
     year: 'numeric',
     month: '2-digit',
@@ -40,7 +56,8 @@ export function formatShortDate(dateString: string): string {
 // 格式化相对时间
 export function formatRelativeTime(dateString: string): string {
   const now = Date.now();
-  const date = new Date(dateString + 'Z').getTime();
+  const date = parseTimestamp(dateString).getTime();
+  if (Number.isNaN(date)) return '—';
   const diff = now - date;
   const seconds = Math.floor(diff / 1000);
   if (seconds < 60) return '刚刚';
@@ -69,14 +86,18 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     textArea.style.position = 'fixed';
     textArea.style.left = '-999999px';
     textArea.style.top = '-999999px';
-    document.body.appendChild(textArea);
-    textArea.focus();
-    textArea.select();
-
-    const successful = document.execCommand('copy');
-    document.body.removeChild(textArea);
-
-    return successful;
+    // Keep the fallback in the active dialog's focus scope.
+    const parent = document.activeElement?.closest('[role="dialog"]') || document.body;
+    const previous = document.activeElement;
+    parent.appendChild(textArea);
+    try {
+      textArea.focus();
+      textArea.select();
+      return document.execCommand('copy');
+    } finally {
+      textArea.remove();
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+    }
   } catch (error) {
     console.error('复制失败:', error);
     return false;

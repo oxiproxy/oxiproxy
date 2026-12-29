@@ -89,7 +89,7 @@ export default function Register() {
   return (
     <AuthShell
       title="创建账号"
-      description="注册一个新账号以开始使用"
+      description="注册后即可登录 OxiProxy 控制台"
       footer={<p className="text-sm text-muted-foreground">已有账号？ <Link to="/login" className="font-medium text-primary underline-offset-4 hover:underline">返回登录</Link></p>}
     >
       {registrationEnabled === null ? (

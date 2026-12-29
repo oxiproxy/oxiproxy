@@ -1,186 +1,92 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import {
-  ArrowDownToLine,
-  ArrowLeftRight,
-  ArrowUpFromLine,
-  CheckCircle2,
-  Gauge,
-  Network,
-  Server,
-  TrendingUp,
-  Users,
-  Zap,
-} from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
-import { dashboardService } from '../lib/services';
-import type { DashboardStats } from '../lib/types';
-import { formatBytes } from '../lib/utils';
-import { DashboardSkeleton } from '../components/Skeleton';
-import { Badge } from '../components/ui/badge';
-import { Button } from '../components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { useCallback } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowLeftRight, ArrowUpRight, Gauge, Monitor, RefreshCw, Server } from 'lucide-react';
+import { useAuth } from '@/contexts/AuthContext';
+import { dashboardService, trafficService } from '@/lib/services';
+import { cn } from '@/lib/utils';
+import { useResource } from '@/hooks/useResource';
+import { DashboardSkeleton } from '@/components/Skeleton';
+import { PageHeader } from '@/components/PageHeader';
+import { DailyChart } from '@/components/DailyChart';
+import { TrafficTotals } from '@/components/TrafficTotals';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 
 export default function Dashboard() {
   const { user, isAdmin } = useAuth();
-  const navigate = useNavigate();
-  const [stats, setStats] = useState<DashboardStats | null>(null);
-  const [loading, setLoading] = useState(true);
+  const fetchStats = useCallback(() => dashboardService.getDashboardStats(user!.id), [user]);
+  const { data: stats, loading, error, reload } = useResource(fetchStats);
 
-  const loadStats = useCallback(async () => {
-    try {
-      setLoading(true);
-      const response = await dashboardService.getDashboardStats(user!.id);
-      if (response.success && response.data) {
-        setStats(response.data);
-      }
-    } catch (error) {
-      console.error('加载统计数据失败:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
+  const fetchTrend = useCallback(async () => {
+    const response = isAdmin ? await trafficService.getTrafficOverview(14) : await trafficService.getUserTraffic(user!.id, 14);
+    return { ...response, data: response.data?.daily_traffic.slice(-14) };
+  }, [isAdmin, user]);
+  const trend = useResource(fetchTrend);
 
-  useEffect(() => {
-    if (user) {
-      void loadStats();
-    }
-  }, [loadStats, user]);
-
-  if (loading) {
-    return <DashboardSkeleton />;
-  }
+  if (!stats && loading) return <DashboardSkeleton />;
+  const resources = stats && [
+    { label: '客户端', href: '/clients', icon: Monitor, count: stats.online_clients, total: stats.total_clients, status: '在线' },
+    { label: '代理', href: '/proxies', icon: ArrowLeftRight, count: stats.enabled_proxies, total: stats.total_proxies, status: '启用' },
+    ...(isAdmin ? [{ label: '节点', href: '/nodes', icon: Server, count: stats.online_nodes, total: stats.total_nodes, status: '在线' }] : []),
+  ];
 
   return (
-    <div className="space-y-6">
-      <Card className="overview-welcome overflow-hidden border-primary/20">
-        <CardContent className="flex flex-col justify-between gap-6 p-6 sm:flex-row sm:items-center sm:p-8">
-          <div className="flex items-start gap-4">
-            <div className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-              <Gauge className="size-5" aria-hidden="true" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">欢迎回来，{user?.username}</h2>
-                <Badge variant="secondary">工作区概览</Badge>
+    <div className="space-y-5">
+      <PageHeader title="资源概览" description={isAdmin ? '查看全部客户端、代理和节点的运行状态' : '查看我的客户端和代理运行状态'}>
+        <Button variant="outline" className="bg-card" onClick={() => { reload(); trend.reload(); }} disabled={loading || trend.loading}>
+          <RefreshCw className={cn('size-4', (loading || trend.loading) && 'animate-spin')} />刷新
+        </Button>
+      </PageHeader>
+      {error && <p role="alert" className="text-sm text-destructive">{error}{stats && '，当前显示上次结果'}</p>}
+      {stats && (
+        <>
+          <div className={cn('grid gap-4 sm:grid-cols-2', isAdmin ? 'xl:grid-cols-4' : 'lg:grid-cols-3')}>
+            {resources?.map(({ label, href, icon: Icon, count, total, status }) => (
+              <Card key={href}>
+                <Link to={href} className="group block rounded-xl p-5 hover:bg-accent/30">
+                  <div className="flex items-center gap-2 text-sm font-medium">
+                    <Icon className="size-[18px] text-primary" />{label}
+                    <ArrowUpRight className="ml-auto size-4 text-muted-foreground group-hover:text-primary" />
+                  </div>
+                  <div className="my-4 flex items-baseline gap-2">
+                    <span className="text-3xl font-semibold tabular-nums">{count}</span>
+                    <span className="text-sm text-muted-foreground">/ {total} {status}</span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div className="h-full rounded-full bg-primary" style={{ width: total ? count / total * 100 + '%' : 0 }} />
+                  </div>
+                </Link>
+              </Card>
+            ))}
+            <Card className="p-5">
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <Gauge className="size-[18px] text-primary" />账户流量配额
               </div>
-              <p className="mt-1 text-sm text-muted-foreground">这是您的 OxiProxy 服务概览，关键资源状态一目了然。</p>
+              <div className="mt-4 text-2xl font-semibold tabular-nums">
+                {stats.user_total_quota_gb == null ? '无限制' : stats.user_total_quota_gb.toFixed(2) + ' GB'}
+              </div>
+            </Card>
+          </div>
+          <Card>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3">
+              <h2 className="font-semibold">{isAdmin ? '全部代理累计流量' : '我的代理累计流量'}</h2>
+              <Button variant="ghost" size="sm" className="text-primary" asChild>
+                <Link to="/traffic">流量统计 <ArrowUpRight className="size-4" /></Link>
+              </Button>
             </div>
-          </div>
-          <Button variant="outline" className="shrink-0" onClick={() => navigate('/traffic')}>
-            <TrendingUp className="size-4" />查看流量
-          </Button>
-        </CardContent>
-      </Card>
-
-      <section aria-labelledby="overview-heading">
-        <div className="mb-3 flex items-center justify-between">
-          <div>
-            <h2 id="overview-heading" className="text-base font-semibold">资源概览</h2>
-            <p className="text-sm text-muted-foreground">当前账号下的客户端、代理和配额</p>
-          </div>
-          <span className="text-xs text-muted-foreground">实时数据</span>
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <StatCard title="总客户端" value={stats?.total_clients || 0} icon={Network} tone="blue" />
-          <StatCard title="在线客户端" value={stats?.online_clients || 0} icon={CheckCircle2} tone="green" />
-          <StatCard title="总代理" value={stats?.total_proxies || 0} icon={ArrowLeftRight} tone="purple" />
-          <StatCard title="启用代理" value={stats?.enabled_proxies || 0} icon={Zap} tone="amber" />
-          <StatCard title="用户总配额 (GB)" value={stats?.user_total_quota_gb == null ? '无限制' : stats.user_total_quota_gb.toFixed(2)} icon={TrendingUp} tone="teal" />
-        </div>
-      </section>
-
-      {isAdmin && (
-        <section aria-labelledby="nodes-heading">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h2 id="nodes-heading" className="text-base font-semibold">节点状态</h2>
-              <p className="text-sm text-muted-foreground">查看节点健康度和在线情况</p>
+            <TrafficTotals value={stats.user_traffic} />
+          </Card>
+          <Card>
+            <div className="flex items-center justify-between border-b px-5 py-4">
+              <h2 className="font-semibold">每日流量趋势</h2>
+              <span className="text-[13px] text-muted-foreground">最近 14 天</span>
             </div>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/nodes')}>管理节点</Button>
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <NodeSummary title="总节点" value={stats?.total_nodes || 0} icon={Server} tone="blue" onClick={() => navigate('/nodes')} />
-            <NodeSummary title="在线节点" value={stats?.online_nodes || 0} icon={CheckCircle2} tone="green" onClick={() => navigate('/nodes')} />
-          </div>
-        </section>
+            {trend.error && <p role="alert" className="p-5 text-sm text-destructive">流量趋势加载失败，请刷新重试</p>}
+            {trend.loading && !trend.data && <div className="m-5 h-44 animate-pulse rounded-lg bg-muted" />}
+            {trend.data && <DailyChart entries={trend.data} />}
+          </Card>
+        </>
       )}
-
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 border-b bg-muted/20 px-6 py-4">
-          <div>
-            <CardTitle className="text-base">我的流量统计</CardTitle>
-            <p className="mt-1 text-sm text-muted-foreground">累计上传、下载与总流量</p>
-          </div>
-          <div className="flex size-9 items-center justify-center rounded-md bg-primary/10 text-primary">
-            <TrendingUp className="size-4" aria-hidden="true" />
-          </div>
-        </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-3 p-6 sm:grid-cols-3">
-          <TrafficStatCard title="上传流量" value={formatBytes(stats?.user_traffic.total_bytes_sent || 0)} icon={ArrowUpFromLine} />
-          <TrafficStatCard title="下载流量" value={formatBytes(stats?.user_traffic.total_bytes_received || 0)} icon={ArrowDownToLine} />
-          <TrafficStatCard title="总流量" value={formatBytes(stats?.user_traffic.total_bytes || 0)} icon={Users} />
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-type Tone = 'blue' | 'green' | 'purple' | 'amber' | 'teal';
-
-const toneMap: Record<Tone, { icon: string; border: string }> = {
-  blue: { icon: 'bg-blue-500/10 text-blue-600 dark:text-blue-400', border: 'border-blue-500/20' },
-  green: { icon: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400', border: 'border-emerald-500/20' },
-  purple: { icon: 'bg-violet-500/10 text-violet-600 dark:text-violet-400', border: 'border-violet-500/20' },
-  amber: { icon: 'bg-amber-500/10 text-amber-600 dark:text-amber-400', border: 'border-amber-500/20' },
-  teal: { icon: 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400', border: 'border-cyan-500/20' },
-};
-
-function StatCard({ title, value, icon: Icon, tone }: { title: string; value: number | string; icon: typeof Network; tone: Tone }) {
-  const colors = toneMap[tone];
-  return (
-    <Card className={`border ${colors.border}`}>
-      <CardContent className="flex items-center justify-between gap-3 p-5">
-        <div className="min-w-0">
-          <p className="truncate text-sm text-muted-foreground">{title}</p>
-          <p className="mt-2 truncate text-2xl font-semibold tracking-tight">{value}</p>
-        </div>
-        <div className={`flex size-10 shrink-0 items-center justify-center rounded-md ${colors.icon}`}>
-          <Icon className="size-5" aria-hidden="true" />
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-function NodeSummary({ title, value, icon: Icon, tone, onClick }: { title: string; value: number; icon: typeof Server; tone: Extract<Tone, 'blue' | 'green'>; onClick: () => void }) {
-  const colors = toneMap[tone];
-  return (
-    <Card className={`border ${colors.border}`}>
-      <button type="button" onClick={onClick} className="flex w-full items-center justify-between p-5 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-        <div>
-          <p className="text-sm text-muted-foreground">{title}</p>
-          <p className="mt-2 text-2xl font-semibold tracking-tight">{value}</p>
-          <p className="mt-1 text-xs text-muted-foreground">点击查看详情</p>
-        </div>
-        <div className={`flex size-11 items-center justify-center rounded-md ${colors.icon}`}>
-          <Icon className="size-5" aria-hidden="true" />
-        </div>
-      </button>
-    </Card>
-  );
-}
-
-function TrafficStatCard({ title, value, icon: Icon }: { title: string; value: string; icon: typeof ArrowUpFromLine }) {
-  return (
-    <div className="flex items-center gap-3 rounded-md border bg-muted/20 p-4">
-      <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-        <Icon className="size-4" aria-hidden="true" />
-      </div>
-      <div className="min-w-0">
-        <p className="text-xs text-muted-foreground">{title}</p>
-        <p className="mt-1 truncate text-lg font-semibold tracking-tight">{value}</p>
-      </div>
     </div>
   );
 }

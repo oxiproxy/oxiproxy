@@ -1,4 +1,4 @@
-import { Card, CardContent, CardHeader } from './ui/card';
+import { Card, CardContent } from './ui/card';
 import { Skeleton } from './ui/skeleton';
 
 export function TableSkeleton({ rows = 5, cols = 5 }: { rows?: number; cols?: number }) {
@@ -38,28 +38,18 @@ export function CardSkeleton() {
 
 export function DashboardSkeleton() {
   return (
-    <div className="space-y-6" aria-label="加载中">
-      <Card>
-        <CardContent className="flex items-center gap-4 p-6 sm:p-8">
-          <Skeleton className="size-11 shrink-0" />
-          <div className="flex-1 space-y-2">
-            <Skeleton className="h-6 w-56 max-w-full" />
-            <Skeleton className="h-4 w-80 max-w-full" />
-          </div>
-        </CardContent>
-      </Card>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        {Array.from({ length: 5 }).map((_, i) => <CardSkeleton key={i} />)}
+    <div className="space-y-5" role="status" aria-label="正在加载资源概览">
+      <Skeleton className="h-8 w-32" />
+      <Skeleton className="h-4 w-64 max-w-full" />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {Array.from({ length: 4 }, (_, index) => <CardSkeleton key={index} />)}
       </div>
       <Card>
-        <CardHeader className="space-y-2 border-b">
-          <Skeleton className="h-5 w-32" />
-          <Skeleton className="h-4 w-64 max-w-full" />
-        </CardHeader>
         <CardContent className="grid grid-cols-1 gap-3 p-6 sm:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-20" />)}
+          {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-20" />)}
         </CardContent>
       </Card>
+      <Skeleton className="h-56 w-full" />
     </div>
   );
 }

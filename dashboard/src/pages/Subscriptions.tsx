@@ -1,24 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { Package, Plus, Trash2 } from 'lucide-react';
 import { subscriptionService } from '../lib/services';
 import type { Subscription } from '../lib/types';
 import { formatDate } from '../lib/utils';
 import { useToast } from '../contexts/ToastContext';
 import ConfirmDialog from '../components/ConfirmDialog';
-import { TableSkeleton } from '../components/Skeleton';
-import {
-  TableContainer,
-  Table,
-  TableHeader,
-  TableBody,
-  TableHead,
-  TableRow,
-  TableCell,
-} from '../components/ui/table';
+import { useResource } from '@/hooks/useResource';
+import { PageHeader } from '@/components/PageHeader';
+import { ResourceTable } from '@/components/ResourceTable';
+import { Button } from '@/components/ui/button';
+import { Modal } from '@/components/ui/modal';
+import { TableCell, TableRow } from '@/components/ui/table';
+import { Action, RowActions } from '@/components/RowActions';
+import { Status } from '@/components/ResourceCells';
 
 export default function Subscriptions() {
   const { showToast } = useToast();
-  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data: subscriptions = [], loading, error, reload: loadSubscriptions } = useResource(subscriptionService.getSubscriptions);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [selectedSubscription, setSelectedSubscription] = useState<Subscription | null>(null);
@@ -49,25 +47,6 @@ export default function Subscriptions() {
     description: '',
     isActive: true,
   });
-
-  useEffect(() => {
-    loadSubscriptions();
-  }, []);
-
-  const loadSubscriptions = async () => {
-    try {
-      setLoading(true);
-      const response = await subscriptionService.getSubscriptions();
-      if (response.success && response.data) {
-        setSubscriptions(response.data);
-      }
-    } catch (error) {
-      console.error('加载订阅套餐失败:', error);
-      showToast('加载失败', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const resetForm = () => {
     setFormData({
@@ -219,276 +198,180 @@ export default function Subscriptions() {
     return `${value} ${typeMap[type] || type}`;
   };
 
+  const closeForm = () => {
+    setShowCreateModal(false);
+    setShowEditModal(false);
+    setSelectedSubscription(null);
+    resetForm();
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-2xl font-bold text-foreground">订阅套餐管理</h1>
-        <button
-          onClick={() => {
-            resetForm();
-            setShowCreateModal(true);
-          }}
-          className="inline-flex items-center gap-2 px-5 py-2.5 text-primary-foreground text-sm font-medium rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/40 shadow-sm transition-all duration-200 hover:opacity-90"
-          style={{ background: 'linear-gradient(135deg, hsl(210 100% 45%), hsl(189 94% 43%))' }}
-        >
-          创建订阅套餐
-        </button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader title="订阅套餐" description="设置套餐周期、价格与资源上限">
+        <Button onClick={() => setShowCreateModal(true)}><Plus className="size-4" />创建订阅套餐</Button>
+      </PageHeader>
+      <ResourceTable rows={subscriptions} loading={loading} error={error} reload={loadSubscriptions}
+        columns={['套餐', '周期', '流量配额', '资源上限', '价格', '状态', '创建时间', '操作']}
+        placeholder="搜索套餐名称或描述" empty="暂无订阅套餐"
+        statuses={['激活', '停用']} statusOf={plan => plan.isActive ? '激活' : '停用'}
+        searchFields={plan => [plan.name, plan.description]}>
+        {plan => (
+          <TableRow key={plan.id}>
+            <TableCell>
+              <p className="font-semibold">{plan.name}</p>
+              {plan.description && <p className="mt-1 text-xs text-muted-foreground">{plan.description}</p>}
+            </TableCell>
+            <TableCell data-label="周期">{getDurationText(plan.durationType, plan.durationValue)}</TableCell>
+            <TableCell data-label="流量配额">{plan.trafficQuotaGb} GB</TableCell>
+            <TableCell data-label="资源上限" className="space-y-1 text-xs">
+              <p>端口 {plan.maxPortCount || '不限'} · 节点 {plan.maxNodeCount || '不限'}</p>
+              <p>客户端 {plan.maxClientCount || '不限'}</p>
+            </TableCell>
+            <TableCell data-label="价格">{plan.price != null ? '¥' + plan.price : '—'}</TableCell>
+            <TableCell data-label="状态"><Status active={plan.isActive}>{plan.isActive ? '激活' : '停用'}</Status></TableCell>
+            <TableCell data-label="创建时间" className="resource-date">{formatDate(plan.createdAt)}</TableCell>
+            <TableCell className="resource-actions">
+              <div className="flex items-center justify-end gap-1">
+                <Button variant="ghost" size="sm" className="px-2 text-primary" onClick={() => openEditModal(plan)}>编辑</Button>
+                <Button variant="ghost" size="sm" className="mr-1 px-2" onClick={() => handleToggleActive(plan)}>{plan.isActive ? '停用' : '激活'}</Button>
+                <RowActions name={plan.name}>
+                  <Action icon={Trash2} danger onSelect={() => handleDeleteSubscription(plan)}>删除</Action>
+                </RowActions>
+              </div>
+            </TableCell>
+          </TableRow>
+        )}
+      </ResourceTable>
 
-      {loading ? (
-        <TableSkeleton />
-      ) : (
-        <TableContainer>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>套餐名称</TableHead>
-                <TableHead>周期</TableHead>
-                <TableHead>流量配额</TableHead>
-                <TableHead>端口数量</TableHead>
-                <TableHead>节点数量</TableHead>
-                <TableHead>客户端数量</TableHead>
-                <TableHead>价格</TableHead>
-                <TableHead>状态</TableHead>
-                <TableHead>创建时间</TableHead>
-                <TableHead className="text-right">操作</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {subscriptions.map((subscription) => (
-                <TableRow key={subscription.id}>
-                  <TableCell>
-                    <div className="text-sm font-medium text-foreground">{subscription.name}</div>
-                    {subscription.description && (
-                      <div className="text-sm text-muted-foreground">{subscription.description}</div>
-                    )}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-sm text-foreground">
-                    {getDurationText(subscription.durationType, subscription.durationValue)}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-sm text-foreground">
-                    {subscription.trafficQuotaGb} GB
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-sm text-foreground">
-                    {subscription.maxPortCount || '无限制'}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-sm text-foreground">
-                    {subscription.maxNodeCount || '无限制'}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-sm text-foreground">
-                    {subscription.maxClientCount || '无限制'}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-sm text-foreground">
-                    {subscription.price ? `¥${subscription.price}` : '-'}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    <span
-                      className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full"
-                      style={subscription.isActive
-                        ? { background: 'hsl(142 71% 45% / 0.15)', color: 'hsl(142 71% 45%)' }
-                        : { background: 'hsl(0 0% 50% / 0.1)', color: 'hsl(0 0% 45%)' }
-                      }
-                    >
-                      {subscription.isActive ? '激活' : '停用'}
-                    </span>
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                    {formatDate(subscription.createdAt)}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-right text-sm font-medium space-x-2">
-                    <button
-                      onClick={() => openEditModal(subscription)}
-                      className="text-primary hover:text-primary/80"
-                    >
-                      编辑
-                    </button>
-                    <button
-                      onClick={() => handleToggleActive(subscription)}
-                      className="text-yellow-600 hover:text-yellow-900"
-                    >
-                      {subscription.isActive ? '停用' : '激活'}
-                    </button>
-                    <button
-                      onClick={() => handleDeleteSubscription(subscription)}
-                      className="text-red-600 hover:text-red-900"
-                    >
-                      删除
-                    </button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
-      )}
-
-      {/* 创建/编辑订阅套餐模态框 */}
       {(showCreateModal || (showEditModal && selectedSubscription)) && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm overflow-y-auto h-full w-full flex items-center justify-center z-50">
-          <div className="relative bg-card rounded-2xl shadow-2xl w-full max-w-md mx-4 transform transition-all">
-            <div className="p-6">
-              {/* 头部 */}
-              <div className="flex items-center gap-3 mb-6">
-                <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: 'linear-gradient(135deg, hsl(210 100% 45%), hsl(189 94% 43%))' }}>
-                  <svg className="w-5 h-5 text-primary-foreground" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 0 0 2.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 0 0-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 0 0 .75-.75 2.25 2.25 0 0 0-.1-.664m-5.8 0A2.251 2.251 0 0 1 13.5 2.25H15a2.25 2.25 0 0 1 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25Z" />
-                  </svg>
-                </div>
-                <div>
-                  <h3 className="text-lg font-bold text-foreground">
-                    {showCreateModal ? '创建订阅套餐' : '编辑订阅套餐'}
-                  </h3>
-                  <p className="text-sm text-muted-foreground">
-                    {showCreateModal ? '配置新的订阅套餐方案' : '修改订阅套餐配置'}
-                  </p>
-                </div>
-              </div>
-
-              {/* 表单 */}
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">套餐名称 *</label>
-                  <input
-                    type="text"
-                    value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
-                    placeholder="例如：月度套餐"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">订阅周期 *</label>
-                  <div className="flex gap-2">
-                    <select
-                      value={formData.durationType}
-                      onChange={(e) => setFormData({ ...formData, durationType: e.target.value })}
-                      className="w-1/2 px-4 py-3 border border-border rounded-xl text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
-                    >
-                      <option value="daily">日</option>
-                      <option value="weekly">周</option>
-                      <option value="monthly">月</option>
-                      <option value="yearly">年</option>
-                    </select>
-                    <input
-                      type="number"
-                      value={formData.durationValue}
-                      onChange={(e) => setFormData({ ...formData, durationValue: e.target.value })}
-                      className="w-1/2 px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
-                      placeholder="数量"
-                      min="1"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">流量配额 (GB) *</label>
-                  <input
-                    type="number"
-                    value={formData.trafficQuotaGb}
-                    onChange={(e) => setFormData({ ...formData, trafficQuotaGb: e.target.value })}
-                    className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
-                    placeholder="例如：100"
-                    min="0"
-                    step="0.1"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">端口数量限制</label>
-                  <input
-                    type="number"
-                    value={formData.maxPortCount}
-                    onChange={(e) => setFormData({ ...formData, maxPortCount: e.target.value })}
-                    className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
-                    placeholder="留空表示无限制"
-                    min="1"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">节点数量限制</label>
-                  <input
-                    type="number"
-                    value={formData.maxNodeCount}
-                    onChange={(e) => setFormData({ ...formData, maxNodeCount: e.target.value })}
-                    className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
-                    placeholder="留空表示无限制"
-                    min="1"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">客户端数量限制</label>
-                  <input
-                    type="number"
-                    value={formData.maxClientCount}
-                    onChange={(e) => setFormData({ ...formData, maxClientCount: e.target.value })}
-                    className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
-                    placeholder="留空表示无限制"
-                    min="1"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">价格 (¥)</label>
-                  <input
-                    type="number"
-                    value={formData.price}
-                    onChange={(e) => setFormData({ ...formData, price: e.target.value })}
-                    className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card"
-                    placeholder="例如：29.9"
-                    min="0"
-                    step="0.01"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">描述</label>
-                  <textarea
-                    value={formData.description}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card resize-none"
-                    rows={3}
-                    placeholder="套餐描述（可选）"
-                  />
-                </div>
-                <div className="flex items-center gap-3 px-4 py-3 bg-muted/50 rounded-xl border border-border">
-                  <button
-                    type="button"
-                    onClick={() => setFormData({ ...formData, isActive: !formData.isActive })}
-                    className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary/20 ${
-                      formData.isActive ? 'bg-primary' : 'bg-muted'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-card shadow ring-0 transition duration-200 ease-in-out ${
-                        formData.isActive ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                  <span className="text-sm font-medium text-foreground">
-                    {formData.isActive ? '已激活' : '已停用'}
-                  </span>
-                </div>
-              </div>
-
-              {/* 按钮 */}
-              <div className="mt-6 flex gap-3">
-                <button
-                  onClick={() => {
-                    setShowCreateModal(false);
-                    setShowEditModal(false);
-                    setSelectedSubscription(null);
-                    resetForm();
-                  }}
-                  className="flex-1 px-4 py-2.5 bg-muted text-foreground font-medium rounded-xl hover:bg-accent transition-colors"
+        <Modal icon={Package} title={showCreateModal ? '创建订阅套餐' : '编辑订阅套餐'} className="max-w-xl" onClose={closeForm}>
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="subscriptions-name" className="form-label">套餐名称 *</label>
+              <input id="subscriptions-name"
+                type="text"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                className="form-control"
+                placeholder="例如：月度套餐"
+              />
+            </div>
+            <div>
+              <label htmlFor="subscriptions-duration" className="form-label">订阅周期 *</label>
+              <div className="flex gap-2">
+                <select id="subscriptions-duration"
+                  value={formData.durationType}
+                  onChange={(e) => setFormData({ ...formData, durationType: e.target.value })}
+                  className="form-control w-1/2"
                 >
-                  取消
-                </button>
-                <button
-                  onClick={showCreateModal ? handleCreateSubscription : handleEditSubscription}
-                  className="flex-1 px-4 py-2.5 bg-primary text-primary-foreground font-medium rounded-xl hover:bg-primary/90 shadow-sm transition-all"
-                >
-                  {showCreateModal ? '创建' : '保存'}
-                </button>
+                  <option value="daily">日</option>
+                  <option value="weekly">周</option>
+                  <option value="monthly">月</option>
+                  <option value="yearly">年</option>
+                </select>
+                <input
+                  type="number" aria-label="周期数量"
+                  value={formData.durationValue}
+                  onChange={(e) => setFormData({ ...formData, durationValue: e.target.value })}
+                  className="form-control w-1/2"
+                  placeholder="数量"
+                  min="1"
+                />
               </div>
             </div>
+            <div>
+              <label htmlFor="subscriptions-quota" className="form-label">流量配额 (GB) *</label>
+              <input id="subscriptions-quota"
+                type="number"
+                value={formData.trafficQuotaGb}
+                onChange={(e) => setFormData({ ...formData, trafficQuotaGb: e.target.value })}
+                className="form-control"
+                placeholder="例如：100"
+                min="0"
+                step="0.1"
+              />
+            </div>
+            <div>
+              <label htmlFor="subscriptions-port-limit" className="form-label">端口数量限制</label>
+              <input id="subscriptions-port-limit"
+                type="number"
+                value={formData.maxPortCount}
+                onChange={(e) => setFormData({ ...formData, maxPortCount: e.target.value })}
+                className="form-control"
+                placeholder="留空表示无限制"
+                min="1"
+              />
+            </div>
+            <div>
+              <label htmlFor="subscriptions-node-limit" className="form-label">节点数量限制</label>
+              <input id="subscriptions-node-limit"
+                type="number"
+                value={formData.maxNodeCount}
+                onChange={(e) => setFormData({ ...formData, maxNodeCount: e.target.value })}
+                className="form-control"
+                placeholder="留空表示无限制"
+                min="1"
+              />
+            </div>
+            <div>
+              <label htmlFor="subscriptions-client-limit" className="form-label">客户端数量限制</label>
+              <input id="subscriptions-client-limit"
+                type="number"
+                value={formData.maxClientCount}
+                onChange={(e) => setFormData({ ...formData, maxClientCount: e.target.value })}
+                className="form-control"
+                placeholder="留空表示无限制"
+                min="1"
+              />
+            </div>
+            <div>
+              <label htmlFor="subscriptions-price" className="form-label">价格 (¥)</label>
+              <input id="subscriptions-price"
+                type="number"
+                value={formData.price}
+                onChange={(e) => setFormData({ ...formData, price: e.target.value })}
+                className="form-control"
+                placeholder="例如：29.9"
+                min="0"
+                step="0.01"
+              />
+            </div>
+            <div>
+              <label htmlFor="subscriptions-description" className="form-label">描述</label>
+              <textarea id="subscriptions-description"
+                value={formData.description}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                className="w-full px-4 py-3 border border-border rounded-xl text-foreground placeholder-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all bg-muted/50 hover:bg-card resize-none"
+                rows={3}
+                placeholder="套餐描述（可选）"
+              />
+            </div>
+            <div className="flex items-center gap-3 px-4 py-3 bg-muted/50 rounded-xl border border-border">
+              <button
+                type="button" role="switch" aria-label="激活套餐" aria-checked={formData.isActive}
+                onClick={() => setFormData({ ...formData, isActive: !formData.isActive })}
+                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary/20 ${
+                  formData.isActive ? 'bg-primary' : 'bg-slate-400'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-card shadow ring-0 transition duration-200 ease-in-out ${
+                    formData.isActive ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+              <span className="text-sm font-medium text-foreground">
+                {formData.isActive ? '已激活' : '已停用'}
+              </span>
+            </div>
           </div>
-        </div>
+          <div className="modal-actions">
+            <Button variant="outline" onClick={closeForm}>取消</Button>
+            <Button onClick={showCreateModal ? handleCreateSubscription : handleEditSubscription}>
+              {showCreateModal ? '创建' : '保存'}
+            </Button>
+          </div>
+        </Modal>
       )}
 
       <ConfirmDialog

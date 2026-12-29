@@ -283,3 +283,11 @@ export interface UserSubscription {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface ConfigItem {
+  id: number;
+  key: string;
+  value: number | string | boolean;
+  description: string;
+  valueType: 'number' | 'string' | 'boolean';
+}

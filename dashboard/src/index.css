@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* Tailwind v4: 注册 shadcn/ui 颜色变量为工具类 */
 @theme inline {
@@ -139,444 +140,32 @@
   }
 }
 
-/* 全局样式重置和基础样式 */
-*,
-::after,
-::before {
-  box-sizing: border-box;
-  border-color: hsl(var(--border));
-}
-
-body {
-  margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  background: hsl(var(--background));
-  color: hsl(var(--foreground));
-}
-
-code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
-}
-
-/* 自定义滚动条样式 */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: hsl(var(--muted));
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb {
-  background: hsl(var(--border));
-  border-radius: 4px;
-  transition: background 0.2s;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground));
-}
-
-/* 隐藏滚动条但保留滚动功能 */
-.scrollbar-hidden {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-.scrollbar-hidden::-webkit-scrollbar {
-  display: none;
-}
-
-/* Toast 滑入动画 */
-@keyframes slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(100%);
+@layer base {
+  *, ::after, ::before { border-color: hsl(var(--border)); }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
   }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-.animate-slide-in {
-  animation: slide-in 0.3s ease-out;
-}
-
-/* 渐变背景动画 */
-@keyframes gradient-shift {
-  0%, 100% {
-    background-position: 0% 50%;
-  }
-  50% {
-    background-position: 100% 50%;
-  }
-}
-
-.animate-gradient {
-  background-size: 200% 200%;
-  animation: gradient-shift 8s ease infinite;
-}
-
-/* 脉冲动画 */
-@keyframes pulse-glow {
-  0%, 100% {
-    box-shadow: 0 0 0 0 hsl(var(--primary) / 0.4);
-  }
-  50% {
-    box-shadow: 0 0 0 8px hsl(var(--primary) / 0);
-  }
-}
-
-.animate-pulse-glow {
-  animation: pulse-glow 2s ease-in-out infinite;
-}
-
-/* 卡片悬停效果 */
-.card-hover {
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.card-hover:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
-}
-
-/* 玻璃态效果 */
-.glass-effect {
-  background: rgba(255, 255, 255, 0.8);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-}
-
-/* 渐变文字 */
-.gradient-text {
-  color: hsl(var(--primary));
-}
-
-/* 表格行悬停效果 */
-.table-row-hover {
-  transition: all 0.2s ease;
-}
-
-.table-row-hover:hover {
-  background: hsl(var(--accent));
-}
-
-/* 按钮涟漪效果 */
-@keyframes ripple {
-  to {
-    transform: scale(4);
-    opacity: 0;
-  }
-}
-
-.button-ripple {
-  position: relative;
-  overflow: hidden;
-}
-
-.button-ripple::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 0;
-  height: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.5);
-  transform: translate(-50%, -50%);
-  transition: width 0.6s, height 0.6s;
-}
-
-.button-ripple:active::after {
-  width: 300px;
-  height: 300px;
-  animation: ripple 0.6s ease-out;
-}
-
-/* 加载骨架屏动画 */
-@keyframes shimmer {
-  0% {
-    background-position: -1000px 0;
-  }
-  100% {
-    background-position: 1000px 0;
-  }
-}
-
-.skeleton {
-  background: linear-gradient(90deg, hsl(var(--muted)) 25%, hsl(var(--border)) 50%, hsl(var(--muted)) 75%);
-  background-size: 1000px 100%;
-  animation: shimmer 2s infinite;
-}
-
-/* 登录页面动画 */
-@keyframes login-float {
-  0%, 100% {
-    transform: translate(0, 0) scale(1);
-  }
-  33% {
-    transform: translate(30px, -20px) scale(1.05);
-  }
-  66% {
-    transform: translate(-15px, 15px) scale(0.97);
-  }
-}
-
-@keyframes login-float-alt {
-  0%, 100% {
-    transform: translate(0, 0) scale(1);
-  }
-  25% {
-    transform: translate(-20px, 25px) scale(1.03);
-  }
-  50% {
-    transform: translate(15px, -10px) scale(0.98);
-  }
-  75% {
-    transform: translate(-10px, -20px) scale(1.06);
-  }
-}
-
-.login-float {
-  animation: login-float 12s ease-in-out infinite;
-}
-
-.login-float-delayed {
-  animation: login-float 14s ease-in-out infinite;
-  animation-delay: -4s;
-}
-
-.login-float-slow {
-  animation: login-float 18s ease-in-out infinite;
-  animation-delay: -8s;
-}
-
-.login-float-alt {
-  animation: login-float-alt 16s ease-in-out infinite;
-  animation-delay: -2s;
-}
-
-.login-float-alt-delayed {
-  animation: login-float-alt 20s ease-in-out infinite;
-  animation-delay: -6s;
-}
-
-/* 登录背景动态渐变 */
-@keyframes login-bg-shift {
-  0%, 100% {
-    background-position: 0% 50%;
-  }
-  25% {
-    background-position: 50% 0%;
-  }
-  50% {
-    background-position: 100% 50%;
-  }
-  75% {
-    background-position: 50% 100%;
-  }
-}
-
-.login-bg-animated {
-  background-size: 400% 400%;
-  animation: login-bg-shift 20s ease infinite;
-}
-
-/* 卡片顶部发光线条 */
-.login-card-glow {
-  position: relative;
-  overflow: hidden;
-}
-
-.login-card-glow::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    hsl(189 94% 55% / 0.5),
-    hsl(210 100% 60% / 0.6),
-    hsl(189 94% 55% / 0.5),
-    transparent
-  );
-  z-index: 1;
-}
-
-/* 登录按钮发光效果 */
-.login-btn-glow {
-  transition: box-shadow 0.3s ease, transform 0.15s ease;
-}
-
-.login-btn-glow:hover {
-  box-shadow:
-    0 0 20px hsl(189 94% 43% / 0.3),
-    0 0 40px hsl(210 100% 45% / 0.15);
-}
-
-.login-btn-glow:active {
-  transform: scale(0.98);
-}
-
-/* Logo 光晕 */
-@keyframes logo-glow {
-  0%, 100% {
-    box-shadow: 0 0 20px hsl(189 94% 43% / 0.3), 0 0 60px hsl(210 100% 45% / 0.15);
-  }
-  50% {
-    box-shadow: 0 0 35px hsl(189 94% 43% / 0.45), 0 0 80px hsl(210 100% 45% / 0.2);
-  }
-}
-
-.login-logo-glow {
-  animation: logo-glow 3s ease-in-out infinite;
-}
-
-/* 登录输入框样式覆盖 */
-.login-input-glow input {
-  background: rgba(255, 255, 255, 0.05) !important;
-  border-color: rgba(255, 255, 255, 0.08) !important;
-  color: #fff !important;
-}
-
-.login-input-glow input::placeholder {
-  color: rgba(255, 255, 255, 0.2) !important;
-}
-
-.login-input-glow input:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
-}
-
-.login-input-glow input:focus,
-.login-input-glow input:focus-visible {
-  background: rgba(255, 255, 255, 0.08) !important;
-  border-color: rgba(56, 189, 248, 0.35) !important;
-  outline: none !important;
-  box-shadow: none !important;
-  ring: none !important;
-  --tw-ring-shadow: none !important;
-  --tw-ring-offset-shadow: none !important;
-}
-
-/* 登录输入框外框发光 */
-.login-input-glow:focus-within {
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), 0 0 12px rgba(6, 182, 212, 0.1);
-}
-
-/* 登录页复选框样式 */
-.login-checkbox {
-  appearance: none;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid rgba(255, 255, 255, 0.15);
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.05);
-  cursor: pointer;
-  position: relative;
-  transition: all 0.2s;
-}
-
-.login-checkbox:hover {
-  border-color: rgba(255, 255, 255, 0.25);
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.login-checkbox:checked {
-  background: hsl(189 94% 43%);
-  border-color: hsl(189 94% 43%);
-}
-
-.login-checkbox:checked::after {
-  content: '';
-  position: absolute;
-  left: 4.5px;
-  top: 1px;
-  width: 5px;
-  height: 9px;
-  border: solid white;
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
-}
-
-.login-checkbox:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
-}
-
-/* 登录页 Alert 样式覆盖 */
-.login-alert {
-  background: rgba(239, 68, 68, 0.08) !important;
-  border-color: rgba(239, 68, 68, 0.25) !important;
-  color: #fca5a5 !important;
-}
-
-/* 交错入场动画 */
-@keyframes login-stagger-in {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.login-stagger-1 { animation: login-stagger-in 0.5s ease-out 0.1s both; }
-.login-stagger-2 { animation: login-stagger-in 0.5s ease-out 0.2s both; }
-.login-stagger-3 { animation: login-stagger-in 0.5s ease-out 0.3s both; }
-.login-stagger-4 { animation: login-stagger-in 0.5s ease-out 0.4s both; }
-.login-stagger-5 { animation: login-stagger-in 0.5s ease-out 0.5s both; }
-.login-stagger-6 { animation: login-stagger-in 0.5s ease-out 0.6s both; }
-
-/* 错误抖动 */
-@keyframes login-shake {
-  0%, 100% { transform: translateX(0); }
-  10%, 50%, 90% { transform: translateX(-4px); }
-  30%, 70% { transform: translateX(4px); }
-}
-
-.login-shake {
-  animation: login-shake 0.4s ease-in-out;
-}
-
-/* 淡入 */
-@keyframes login-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.login-fade-in {
-  animation: login-fade-in 0.3s ease-out;
+  button:not(:disabled), select:not(:disabled), [role="button"] { cursor: pointer; }
+  :focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: hsl(var(--muted-foreground) / 0.36); border-radius: 8px; }
+  ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground) / 0.6); }
 }
 
 /* Management console: restrained blue accents and a permanent navigation rail. */
-.console-shell {
+.console-theme {
   --background: 220 33% 97%;
   --foreground: 222 40% 16%;
-  --primary: 221 83% 53%;
+  --primary: 221 78% 48%;
   --primary-foreground: 0 0% 100%;
   --muted: 220 24% 95%;
-  --muted-foreground: 218 16% 46%;
+  --muted-foreground: 216 16% 40%;
+  --destructive: 352 76% 44%;
+  --card-foreground: var(--foreground);
   --border: 220 25% 90%;
   --input: 220 25% 86%;
   --ring: 221 83% 53%;
@@ -584,10 +173,10 @@ code {
   --accent-foreground: 221 70% 40%;
 }
 .console-sidebar {
-  --card: 222 42% 12%;
+  --card: 222 46% 12%;
   --foreground: 216 25% 94%;
   --muted: 222 28% 20%;
-  --muted-foreground: 218 20% 69%;
+  --muted-foreground: 218 20% 67%;
   --border: 222 26% 23%;
   --accent: 222 30% 21%;
   --accent-foreground: 0 0% 100%;
@@ -601,12 +190,12 @@ code {
   box-shadow: inset 3px 0 #6097ff;
 }
 .console-main { scrollbar-gutter: stable; }
-.console-main h2 { letter-spacing: -.035em; }
+
 .console-main input, .console-main select { min-width: 0; }
 .console-main table { font-variant-numeric: tabular-nums; }
 .settings-sections a {
-  display: flex; align-items: center; gap: 1.5rem;
-  padding: .75rem 1rem; border: 1px solid hsl(var(--border));
+  display: flex; align-items: center;
+  padding: .625rem .875rem; border: 1px solid hsl(var(--border));
   border-radius: .75rem; background: hsl(var(--card));
   font-size: .8125rem; font-weight: 500;
   transition: border-color .15s, color .15s;
@@ -614,7 +203,7 @@ code {
 .settings-sections a:hover, .settings-sections a:focus-visible {
   border-color: hsl(var(--primary)); color: hsl(var(--primary));
 }
-.settings-sections span { color: hsl(var(--muted-foreground)); font-size: .6875rem; }
+.settings-page :target { border-color: hsl(var(--primary) / 0.5); }
 .settings-page label { font-size: .8125rem; line-height: 1.5; }
 .settings-page [id^="settings-"] > :first-child {
   border-bottom: 1px solid hsl(var(--border)); margin-bottom: 1.5rem;
@@ -622,18 +211,76 @@ code {
 .settings-page [id^="settings-"] p { line-height: 1.65; }
 @media (max-width: 639px) {
   .console-main { scrollbar-gutter: auto; }
-  .settings-sections { display: grid; grid-template-columns: 1fr; }
-  .settings-sections a { justify-content: space-between; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .console-shell *, .console-shell *::before, .console-shell *::after {
+  .console-theme *, .console-theme *::before, .console-theme *::after {
     animation-duration: .01ms !important;
     transition-duration: .01ms !important;
     scroll-behavior: auto !important;
   }
 }
 
-.overview-welcome {
-  background: linear-gradient(115deg, #ffffff 45%, #eaf1ff);
-  border-color: #dce6f6;
+@layer components {
+  .form-label { @apply mb-1.5 block text-sm font-medium text-foreground; }
+  .form-control {
+    @apply min-h-10 w-full rounded-lg border border-input bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20;
+  }
+  .modal-body { overflow-wrap: anywhere; }
+  .modal-body :is(input, textarea, select) { min-width: 0; }
+  .modal-actions {
+    @apply sticky -bottom-4 -mx-4 -mb-4 mt-6 flex flex-wrap justify-end gap-2 border-t bg-card px-4 py-3 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6 sm:py-4;
+  }
+  .resource-icon { @apply grid size-9 shrink-0 place-items-center rounded-lg bg-accent text-primary; }
+  .protocol { @apply inline-block rounded-md bg-muted px-2 py-1 font-mono text-xs font-semibold uppercase text-slate-700; }
+}
+.log-viewport { color-scheme: dark; scrollbar-color: #52617a #101827; }
+.log-viewport ::selection { background: #375987; color: white; }
+
+.table-scroll { container-type: inline-size; }
+.resource-table { table-layout: auto; width: 100%; }
+.resource-table td { overflow-wrap: anywhere; }
+.resource-table td:first-child { min-width: 9rem; max-width: 18rem; }
+.resource-table td:first-child, .resource-table th:first-child { padding-left: 1.25rem; }
+.resource-table td:last-child, .resource-table th:last-child { padding-right: 1.25rem; }
+.resource-date { font-size: 0.8125rem; color: hsl(var(--muted-foreground)); max-width: 7.5rem; }
+.resource-actions { text-align: right; width: 1%; white-space: nowrap; }
+
+/* Let narrow lists respond to the available content width, including sidebar changes. */
+@container (max-width: 51rem) {
+  .resource-table, .resource-table tbody { display: block; }
+  .resource-table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .resource-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: dense;
+    align-items: start;
+    gap: 1rem;
+    padding: 1rem;
+  }
+  .resource-table td, .resource-table td:first-child, .resource-table td:last-child {
+    display: block;
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    white-space: normal;
+    width: auto;
+  }
+  .resource-table td:first-child, .resource-actions, .resource-wide { grid-column: 1 / -1; }
+  .resource-table td:empty { display: none; }
+  .resource-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font: 500 .75rem/1.5 system-ui, sans-serif;
+    color: hsl(var(--muted-foreground));
+    margin-bottom: .25rem;
+  }
+  .resource-table td.resource-actions { padding-top: .5rem; border-top: 1px solid hsl(var(--border)); }
+  .resource-table .resource-actions > div { justify-content: flex-start; flex-wrap: wrap; }
+}
+
+@container (max-width: 30rem) {
+  .ranking-table { width: 100%; table-layout: fixed; font-size: .75rem; }
+  .ranking-table :is(th, td) { min-width: 0; padding: .625rem .25rem; white-space: normal; overflow-wrap: anywhere; }
+  .ranking-table :is(th, td):first-child { padding-left: .75rem; width: 31%; }
+  .ranking-table :is(th, td):last-child { padding-right: .75rem; }
 }

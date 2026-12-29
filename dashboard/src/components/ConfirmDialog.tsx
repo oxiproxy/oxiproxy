@@ -33,7 +33,7 @@ export default function ConfirmDialog({
 }: ConfirmDialogProps) {
   const config = {
     danger: { icon: OctagonAlert, iconClass: 'bg-destructive/10 text-destructive', actionClass: 'bg-destructive hover:bg-destructive/90' },
-    warning: { icon: AlertTriangle, iconClass: 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300', actionClass: 'bg-amber-600 text-white hover:bg-amber-700' },
+    warning: { icon: AlertTriangle, iconClass: 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300', actionClass: 'bg-amber-700 text-white hover:bg-amber-800' },
     info: { icon: Info, iconClass: 'bg-primary/10 text-primary', actionClass: '' },
   }[variant];
   const Icon = config.icon;
@@ -53,7 +53,7 @@ export default function ConfirmDialog({
           </div>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>{cancelText}</AlertDialogCancel>
+          <AlertDialogCancel>{cancelText}</AlertDialogCancel>
           <AlertDialogAction className={config.actionClass} onClick={onConfirm}>{confirmText}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
