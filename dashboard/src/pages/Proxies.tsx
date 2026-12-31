@@ -247,11 +247,14 @@ export default function Proxies() {
 
   const handleUpdateProxy = async () => {
     if (!editingProxy) return;
+    const isGroupedProxy = Boolean(editingProxy.groupId);
 
     try {
       const response = await proxyService.updateProxy(editingProxy.id, {
         name: formData.name || undefined,
         type: formData.type || undefined,
+        client_id: !isGroupedProxy && formData.targetMode === 'client' ? formData.client_id || null : undefined,
+        nodeId: isGroupedProxy ? undefined : formData.node_id ? parseInt(formData.node_id) : null,
         upstreamUrl: formData.targetMode === 'direct' ? formData.upstreamUrl.trim() : undefined,
         domain: ['http', 'https'].includes(formData.type) ? formData.domain.trim() : '',
         localIP: formData.localIP || undefined,
@@ -831,7 +834,7 @@ export default function Proxies() {
             {/* 客户端选择 */}
             {formData.targetMode === 'client' && <div>
               <label className="block text-sm font-semibold text-foreground mb-3">选择客户端 *</label>
-              {(editingProxy || editingGroupId) ? (
+              {editingGroupId || editingProxy?.groupId ? (
                 <div className="px-4 py-3 bg-muted rounded-xl text-muted-foreground text-sm">
                   {getClientName(formData.client_id)} (编辑时不可更改)
                 </div>
@@ -925,9 +928,9 @@ export default function Proxies() {
             {/* 节点选择 */}
             <div>
               <label className="block text-sm font-semibold text-foreground mb-3">选择节点 *</label>
-              {editingProxy ? (
+              {editingGroupId || editingProxy?.groupId ? (
                 <div className="px-4 py-3 bg-muted rounded-xl text-muted-foreground text-sm">
-                  {getNodeName(formData.node_id ? parseInt(formData.node_id) : null)} (编辑时不可更改)
+                  {getNodeName(formData.node_id ? parseInt(formData.node_id) : null)} (代理组编辑时不可更改)
                 </div>
               ) : (
                 <>
@@ -1058,6 +1061,9 @@ export default function Proxies() {
                     </svg>
                     <span>共享节点对所有用户可用，独享节点仅限分配的用户使用。离线节点无法创建代理。</span>
                   </p>
+                  {editingProxy && !editingProxy.groupId && <p className="text-xs text-amber-700 mt-2">
+                    修改客户端或节点会短暂中断该代理，系统会自动停止旧监听、启动新监听并通知相关客户端。
+                  </p>}
                 </>
               )}
             </div>

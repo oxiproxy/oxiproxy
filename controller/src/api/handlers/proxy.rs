@@ -7,7 +7,7 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, NotSet, QueryFilter, Set,
     TransactionTrait,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use tracing::info;
 use uuid::Uuid;
 
@@ -46,6 +46,15 @@ pub struct UpdateProxyRequest {
     pub name: Option<String>,
     #[serde(rename = "type")]
     pub proxy_type: Option<String>,
+    /// `None` keeps the current Client, `Some(Some(id))` rebinds it, and
+    /// `Some(None)` clears it.  Clearing or adding a Client is intentionally
+    /// rejected below because switching between tunnel and direct modes needs
+    /// the dedicated create endpoints.
+    #[serde(default, deserialize_with = "deserialize_tristate")]
+    pub client_id: Option<Option<String>>,
+    /// Same three-state representation as `client_id` for the target Node.
+    #[serde(default, deserialize_with = "deserialize_tristate", rename = "nodeId")]
+    pub node_id: Option<Option<i64>>,
     pub domain: Option<String>,
     #[serde(rename = "upstreamUrl")]
     pub upstream_url: Option<String>,
@@ -56,6 +65,16 @@ pub struct UpdateProxyRequest {
     #[serde(rename = "remotePort")]
     pub remote_port: Option<u16>,
     pub enabled: Option<bool>,
+}
+
+/// Preserve the difference between an omitted field and an explicit JSON null.
+/// Serde normally maps both to `None` for `Option<Option<T>>`.
+fn deserialize_tristate<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
 pub async fn list_proxies(Extension(auth_user_opt): Extension<Option<AuthUser>>) -> impl IntoResponse {
@@ -205,6 +224,38 @@ async fn check_route(
             return Err((StatusCode::CONFLICT, format!("端口 {} 的协议或域名与代理「{}」冲突", port, other.name)));
         }
     }
+    Ok(())
+}
+
+/// Validate that a proxy can use the selected node.  This is shared by create
+/// and update flows so rebinding an existing proxy cannot bypass dedicated-node
+/// ownership checks.
+async fn verify_proxy_node_access(
+    auth_user: &AuthUser,
+    node_id: i64,
+    db: &impl ConnectionTrait,
+) -> Result<(), (StatusCode, String)> {
+    let node = crate::entity::Node::find_by_id(node_id)
+        .one(db)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("查询节点失败: {}", e)))?
+        .ok_or((StatusCode::NOT_FOUND, "节点不存在".to_string()))?;
+
+    if node.node_type == "dedicated" && !auth_user.is_admin {
+        let assigned = crate::entity::UserNode::find()
+            .filter(crate::entity::user_node::Column::UserId.eq(auth_user.id))
+            .filter(crate::entity::user_node::Column::NodeId.eq(node_id))
+            .one(db)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("检查节点权限失败: {}", e)))?;
+        if assigned.is_none() {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "此独享节点未分配给您，无法使用".to_string(),
+            ));
+        }
+    }
+
     Ok(())
 }
 
@@ -470,6 +521,80 @@ pub async fn update_proxy(
             }
 
             let original = proxy.clone();
+            if proxy.group_id.is_some() && (req.client_id.is_some() || req.node_id.is_some()) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    ApiResponse::<crate::entity::proxy::Model>::error(
+                        "代理组请使用代理组编辑，不能单独迁移客户端或节点".into(),
+                    ),
+                );
+            }
+
+            // A proxy can be rebound without recreating it.  The two request
+            // fields are tri-state so an omitted field keeps its current
+            // binding while an explicit null is rejected as a mode switch.
+            let new_client_id = match req.client_id.as_ref() {
+                None => proxy.client_id.clone(),
+                Some(Some(client_id)) => {
+                    let client_id = client_id.trim();
+                    if client_id.is_empty() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            ApiResponse::<crate::entity::proxy::Model>::error(
+                                "客户端 ID 不能为空".into(),
+                            ),
+                        );
+                    }
+                    Some(client_id.to_string())
+                }
+                Some(None) => None,
+            };
+
+            if new_client_id.is_none() != proxy.client_id.is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    ApiResponse::<crate::entity::proxy::Model>::error(
+                        "不能在编辑时切换公网直连和 Client 隧道，请新建对应类型的代理".into(),
+                    ),
+                );
+            }
+
+            if let Some(client_id) = new_client_id.as_deref() {
+                let client_id = match client_id.parse::<i64>() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            ApiResponse::<crate::entity::proxy::Model>::error(
+                                "无效的客户端 ID".into(),
+                            ),
+                        )
+                    }
+                };
+                if let Err((status, msg)) = super::verify_client_ownership(&auth_user, client_id, db).await {
+                    return (status, ApiResponse::<crate::entity::proxy::Model>::error(msg));
+                }
+            }
+
+            let new_node_id = match req.node_id {
+                None => proxy.node_id,
+                Some(node_id) => node_id,
+            };
+            if req.node_id.is_some() && new_node_id.is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    ApiResponse::<crate::entity::proxy::Model>::error(
+                        "代理必须绑定节点，不能清空节点".into(),
+                    ),
+                );
+            }
+            if let Some(node_id) = new_node_id {
+                if let Err((status, msg)) = verify_proxy_node_access(&auth_user, node_id, db).await {
+                    return (status, ApiResponse::<crate::entity::proxy::Model>::error(msg));
+                }
+            }
+
+            let binding_changed = new_client_id != proxy.client_id || new_node_id != proxy.node_id;
             let new_kind = req.proxy_type.as_deref().unwrap_or(&proxy.proxy_type);
             let raw_domain = req.domain.as_deref().unwrap_or(&proxy.domain);
             let domain = match common::domain::validate_route(new_kind, raw_domain) {
@@ -535,12 +660,23 @@ pub async fn update_proxy(
                         }
                     }
                 }
-                if !proxy.enabled && req.enabled == Some(true) {
+            }
+            let new_enabled = req.enabled.unwrap_or(proxy.enabled);
+            if new_enabled && new_node_id.is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    ApiResponse::<crate::entity::proxy::Model>::error(
+                        "启用代理必须绑定节点".into(),
+                    ),
+                );
+            }
+            if let Some(node_id) = new_node_id {
+                let node_limit_changed = new_node_id != proxy.node_id
+                    || new_port != proxy.remote_port
+                    || (!proxy.enabled && new_enabled);
+                if node_limit_changed {
                     match crate::node_limiter::validate_node_proxy_limit_excluding(
-                        proxy.node_id.unwrap_or_default(),
-                        new_port,
-                        db,
-                        id,
+                        node_id, new_port, db, id,
                     )
                     .await
                     {
@@ -560,8 +696,8 @@ pub async fn update_proxy(
                     }
                 }
             }
-            if req.enabled.unwrap_or(proxy.enabled) {
-                if let Err((status, msg)) = check_route(db, proxy.node_id, new_port, new_kind, &domain, id).await {
+            if new_enabled {
+                if let Err((status, msg)) = check_route(db, new_node_id, new_port, new_kind, &domain, id).await {
                     return (status, ApiResponse::<crate::entity::proxy::Model>::error(msg));
                 }
             }
@@ -571,13 +707,22 @@ pub async fn update_proxy(
             let old_local_ip = proxy.local_ip.clone();
             let old_local_port = proxy.local_port;
             let old_remote_port = proxy.remote_port;
-            let proxy_node_id = proxy.node_id;
-            let client_id = proxy.client_id.clone().unwrap_or_default();
+            let old_client_id = proxy.client_id.clone().unwrap_or_default();
+            let new_client_id_str = new_client_id.clone().unwrap_or_default();
             let mut proxy: crate::entity::proxy::ActiveModel = proxy.into();
 
             let mut config_changed = domain_changed || upstream_changed;
             proxy.upstream_url = Set(upstream_url);
             proxy.domain = Set(domain);
+
+            if new_client_id != original.client_id {
+                config_changed = true;
+            }
+            if new_node_id != original.node_id {
+                config_changed = true;
+            }
+            proxy.client_id = Set(new_client_id.clone());
+            proxy.node_id = Set(new_node_id);
 
             if let Some(name) = req.name {
                 proxy.name = Set(name);
@@ -602,37 +747,6 @@ pub async fn update_proxy(
             }
             if let Some(remote_port) = req.remote_port {
                 if remote_port != old_remote_port {
-                    // 验证节点端口范围限制
-                    if let Some(node_id) = proxy_node_id {
-                        match crate::node_limiter::validate_node_proxy_limit_excluding(
-                            node_id,
-                            remote_port,
-                            db,
-                            id,
-                        )
-                        .await
-                        {
-                            Ok((allowed, reason)) => {
-                                if !allowed {
-                                    return (
-                                        StatusCode::FORBIDDEN,
-                                        ApiResponse::<crate::entity::proxy::Model>::error(
-                                            reason,
-                                        ),
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                return (
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                    ApiResponse::<crate::entity::proxy::Model>::error(
-                                        format!("验证节点限制失败: {}", e),
-                                    ),
-                                );
-                            }
-                        }
-                    }
-
                     config_changed = true;
                 }
                 proxy.remote_port = Set(remote_port);
@@ -647,81 +761,145 @@ pub async fn update_proxy(
 
             proxy.updated_at = Set(chrono::Utc::now().naive_utc());
 
+            let need_restart = enabled_changed || (config_changed && new_enabled);
+            if binding_changed && new_enabled {
+                let target_node = new_node_id.expect("enabled proxy must have a node");
+                if !app_state
+                    .node_manager
+                    .get_loaded_node_ids()
+                    .await
+                    .contains(&target_node)
+                {
+                    return (
+                        StatusCode::CONFLICT,
+                        ApiResponse::<crate::entity::proxy::Model>::error(
+                            "目标节点当前离线，无法热迁移启用中的代理".into(),
+                        ),
+                    );
+                }
+            }
+
+            // Stop the old listener before changing the database binding. A
+            // node command resolves its route from the database.
+            let mut stopped_old = false;
+            if need_restart && old_enabled {
+                match app_state
+                    .proxy_control
+                    .stop_proxy(&old_client_id, id)
+                    .await
+                {
+                    Ok(()) => stopped_old = true,
+                    Err(error) => {
+                        let loaded_nodes = app_state.node_manager.get_loaded_node_ids().await;
+                        let old_node_online = original
+                            .node_id
+                            .is_some_and(|node_id| loaded_nodes.contains(&node_id));
+                        if old_node_online {
+                            return (
+                                StatusCode::CONFLICT,
+                                ApiResponse::<crate::entity::proxy::Model>::error(format!(
+                                    "停止原代理监听器失败，未执行迁移: {}",
+                                    error
+                                )),
+                            );
+                        }
+                        tracing::warn!(%error, %id, "原节点离线，继续更新代理绑定");
+                    }
+                }
+            }
+
             match proxy.update(&*db).await {
                 Ok(updated) => {
                     info!("代理已更新: {} (ID: {})", updated.name, updated.id);
 
-                    let need_restart = enabled_changed || (config_changed && updated.enabled);
+                    if need_restart && updated.enabled {
+                        // 同步启动新监听器，检测端口占用
+                        if let Err(e) = app_state
+                            .proxy_control
+                            .start_proxy(&new_client_id_str, updated.id)
+                            .await
+                        {
+                            tracing::error!("启动代理监听器失败: {}", e);
 
-                    if need_restart {
-                        // 先停止旧监听器
-                        if let Err(e) = app_state.proxy_control.stop_proxy(&client_id, updated.id).await {
-                            tracing::warn!("停止旧代理监听器: {}", e);
-                        }
-
-                        if updated.enabled {
-                            // 同步启动新监听器，检测端口占用
-                            if let Err(e) = app_state.proxy_control.start_proxy(&client_id, updated.id).await {
-                                tracing::error!("启动代理监听器失败: {}", e);
-
-                                let mut revert: crate::entity::proxy::ActiveModel = original.clone().into();
-                                // Restore configuration without overwriting concurrent traffic counters.
-                                use crate::entity::proxy::Column;
-                                for column in [
-                                    Column::Name,
-                                    Column::ProxyType,
-                                    Column::Domain,
-                                    Column::UpstreamUrl,
-                                    Column::LocalIp,
-                                    Column::LocalPort,
-                                    Column::RemotePort,
-                                    Column::Enabled,
-                                ] {
-                                    revert.reset(column);
-                                }
-                                revert.updated_at = Set(chrono::Utc::now().naive_utc());
-                                match revert.update(db).await {
-                                    Ok(_) if original.enabled => {
-                                        if let Err(restore_error) = app_state.proxy_control.start_proxy(&client_id, id).await {
-                                            tracing::error!("恢复旧代理监听失败: {}", restore_error);
-                                        }
-                                    }
-                                    Ok(_) => {},
-                                    Err(restore_error) => tracing::error!("恢复旧代理配置失败: {}", restore_error),
-                                }
-
-                                return (
-                                    StatusCode::CONFLICT,
-                                    ApiResponse::<crate::entity::proxy::Model>::error(format!(
-                                        "启动代理监听器失败: {}",
-                                        e
-                                    )),
-                                );
+                            let mut revert: crate::entity::proxy::ActiveModel = original.clone().into();
+                            // Restore configuration without overwriting concurrent traffic counters.
+                            use crate::entity::proxy::Column;
+                            for column in [
+                                Column::Name,
+                                Column::ProxyType,
+                                Column::Domain,
+                                Column::UpstreamUrl,
+                                Column::LocalIp,
+                                Column::LocalPort,
+                                Column::RemotePort,
+                                Column::Enabled,
+                                Column::ClientId,
+                                Column::NodeId,
+                            ] {
+                                revert.reset(column);
                             }
-                            info!("代理监听器已重启: {}", updated.name);
-                        } else {
-                            info!("代理监听器已停止: {}", updated.name);
+                            revert.updated_at = Set(chrono::Utc::now().naive_utc());
+                            match revert.update(db).await {
+                                Ok(_) if original.enabled => {
+                                    if let Err(restore_error) = app_state
+                                        .proxy_control
+                                        .start_proxy(&old_client_id, id)
+                                        .await
+                                    {
+                                        tracing::error!("恢复旧代理监听失败: {}", restore_error);
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(restore_error) => tracing::error!("恢复旧代理配置失败: {}", restore_error),
+                            }
+
+                            return (
+                                StatusCode::CONFLICT,
+                                ApiResponse::<crate::entity::proxy::Model>::error(format!(
+                                    "启动代理监听器失败: {}",
+                                    e
+                                )),
+                            );
                         }
+                        info!("代理监听器已重启: {}", updated.name);
+                    } else if need_restart {
+                        info!("代理监听器已停止: {}", updated.name);
                     }
 
-                    // 通知 Agent Client 代理配置已变更
-                    if enabled_changed || config_changed {
+                    // Notify the old client so it removes the route and the
+                    // new client so it can create the route from a full list.
+                    if enabled_changed || config_changed || binding_changed {
                         let csm = app_state.client_stream_manager.clone();
-                        let client_id_notify = client_id.clone();
                         tokio::spawn(async move {
-                            csm.notify_proxy_change(&client_id_notify).await;
+                            let mut notified = std::collections::HashSet::new();
+                            for client_id in [old_client_id, new_client_id_str] {
+                                if !client_id.is_empty() && notified.insert(client_id.clone()) {
+                                    csm.notify_proxy_change(&client_id).await;
+                                }
+                            }
                         });
                     }
 
                     (StatusCode::OK, ApiResponse::success(updated))
                 }
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    ApiResponse::<crate::entity::proxy::Model>::error(format!(
-                        "Failed to update proxy: {}",
-                        e
-                    )),
-                ),
+                Err(e) => {
+                    if stopped_old && original.enabled {
+                        if let Err(restore_error) = app_state
+                            .proxy_control
+                            .start_proxy(&old_client_id, id)
+                            .await
+                        {
+                            tracing::error!("恢复数据库失败后启动旧代理监听失败: {}", restore_error);
+                        }
+                    }
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        ApiResponse::<crate::entity::proxy::Model>::error(format!(
+                            "Failed to update proxy: {}",
+                            e
+                        )),
+                    )
+                }
             }
         }
         Ok(None) => (
@@ -1398,4 +1576,28 @@ pub async fn add_ports_to_proxy_group(
     });
 
     (StatusCode::OK, ApiResponse::success(created_proxies))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UpdateProxyRequest;
+
+    #[test]
+    fn update_proxy_binding_fields_are_tri_state() {
+        let omitted: UpdateProxyRequest = serde_json::from_str(r#"{"name":"kept"}"#).unwrap();
+        assert!(omitted.client_id.is_none());
+        assert!(omitted.node_id.is_none());
+
+        let changed: UpdateProxyRequest = serde_json::from_str(
+            r#"{"client_id":"42","nodeId":7}"#,
+        )
+        .unwrap();
+        assert_eq!(changed.client_id, Some(Some("42".to_string())));
+        assert_eq!(changed.node_id, Some(Some(7)));
+
+        let cleared: UpdateProxyRequest =
+            serde_json::from_str(r#"{"client_id":null,"nodeId":null}"#).unwrap();
+        assert_eq!(cleared.client_id, Some(None));
+        assert_eq!(cleared.node_id, Some(None));
+    }
 }

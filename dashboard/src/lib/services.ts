@@ -231,6 +231,8 @@ export const proxyService = {
     data: {
       name?: string;
       type?: string;
+      client_id?: string | null;
+      nodeId?: number | null;
       localIP?: string;
       localPort?: number;
       domain?: string;
